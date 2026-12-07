@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a reproducible problem with Yard.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secrets, `.env` contents, private paths, or security vulnerabilities.
+        Report security issues privately through SECURITY.md.
+  - type: input
+    id: omarchy-version
+    attributes:
+      label: Omarchy version
+      placeholder: "4.5.x or 4.6.x"
+    validations:
+      required: true
+  - type: input
+    id: yard-version
+    attributes:
+      label: Yard version
+      placeholder: "0.1.0-alpha.17"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Include the smallest reliable sequence of actions.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation and logs
+      description: Include safe command output and validation steps. Redact secrets and private paths.

@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Loopback starter for Yard.
+
+nginx auth_request calls this on 127.0.0.1:8099. A 204 means the site's
+private PHP process is listening. This process does not proxy the site.
+"""
+
+import os
+import re
+import subprocess
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+PATH_OK = re.compile(r"^/[A-Za-z0-9._+/-]+$")
+YARD = os.environ.get("YARD_BIN", "")
+PORT = 8099
+
+
+def path_ok(value: str) -> bool:
+    return bool(PATH_OK.fullmatch(value)) and ".." not in value
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        self.respond()
+
+    def do_HEAD(self):
+        self.respond()
+
+    def respond(self):
+        host = (self.headers.get("Host") or "").split(":")[0]
+        name = host[: -len(".test")] if host.endswith(".test") else ""
+        if not NAME.fullmatch(name) or ".." in name:
+            self.finish(404)
+            return
+        try:
+            done = subprocess.run(
+                [YARD, "ensure", name],
+                check=False,
+                timeout=8,
+                capture_output=True,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            self.finish(503)
+            return
+        self.finish(204 if done.returncode == 0 else 503)
+
+    def finish(self, code: int):
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, fmt, *args):
+        return
+
+
+def main():
+    if not path_ok(YARD) or not os.access(YARD, os.X_OK):
+        raise SystemExit("yard binary is not set")
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

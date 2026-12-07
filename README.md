@@ -1,0 +1,457 @@
+# Yard
+
+Yard is an [Omarchy](https://omarchy.org) shell plugin for local development on Linux. It creates and finds projects, shows their health, manages language runtimes, runs local services, and starts or stops the development servers it owns.
+
+Yard runs unsandboxed inside `omarchy-shell`. Review the source before enabling it.
+
+Yard is currently in the beta channel. See the [GitHub Releases](https://github.com/jonascamitzryden/oma-yard/releases) page for the current version.
+
+## What Yard does
+
+- Creates Laravel, Livewire, React, Vue, Filament, Statamic, Go, Rust, and TypeScript projects.
+- Finds projects in configured folders and folders you add manually.
+- Shows each project's stack, runtimes, dependencies, database, and setup state.
+- Starts and stops only development servers Yard owns.
+- Opens a running project in the browser without starting it.
+- Manages runtime versions through mise, with per-project pins.
+- Installs and controls local development services.
+- Optionally serves PHP projects through local `.test` domains.
+- Checks for Yard, runtime, and Mailpit updates without installing anything automatically.
+
+Yard is a general local development workspace manager. Laravel is one supported ecosystem, not a requirement for using the plugin.
+
+Contributors can read [Contributing](CONTRIBUTING.md). Please report security vulnerabilities privately as described in [Security](SECURITY.md), not through public issues.
+
+## Supported projects
+
+| Project type | Create | Applications | Start / Stop | Browser |
+| --- | --- | --- | --- | --- |
+| Laravel PHP | Yes | Yes | Yes | `http://name.test` |
+| Laravel with Livewire | Yes | Yes | Yes | `http://name.test` |
+| Laravel with React | Yes | Yes | Yes | `http://name.test` |
+| Laravel with Vue | Yes | Yes | Yes | `http://name.test` |
+| Filament | Yes | Yes | Yes | `http://name.test` (admin panel at `/admin`) |
+| Statamic | Yes | Yes | Yes | `http://name.test` (control panel at `/cp`) |
+| Laravel for Go | Yes | Yes | Yes | `http://127.0.0.1:8000` |
+| Laravel for Rust | Yes | Yes | Yes | `http://127.0.0.1:8000` |
+| Vanilla Go | Yes | Yes | Yes | Loopback URL when the program listens |
+| Vanilla Rust | Yes | Yes | Yes | Loopback URL when the program listens |
+| Vanilla TypeScript | Yes | Yes | Yes | Vite URL (`http://127.0.0.1:<port>`) |
+
+Applications scans folders containing `artisan`, `composer.json`, `Cargo.toml`, `go.mod`, or a `package.json` with a `dev` script. You can also add a recognized project from another location.
+
+Vanilla Go and Vanilla Rust projects use specific layouts: Go needs a root `go.mod` and `main.go`; Rust needs `Cargo.toml` and `src/main.rs`. Start runs `go run .` or `cargo run` in a process group Yard owns. If Yard detects a loopback listener in the project folder, Browser opens it. Otherwise the project shows **Running · No browser URL** and Browser stays disabled. If the program listens on all interfaces, Yard warns you to bind it to `127.0.0.1`.
+
+Vanilla TypeScript projects are created from Vite's `vanilla-ts` template. A standalone Node project needs a `package.json` `dev` script, a Vite dependency, and installed `node_modules` before Start appears. Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite URL once the listener appears.
+
+### Known limitations
+
+- Start and Stop cover PHP projects with `public/index.php`, Laravel for Go/Rust, Vite TypeScript, and vanilla Go/Rust. Projects without a known safe run recipe stay Terminal-only.
+- A native program that never listens on a local port can run, but it has no Browser URL.
+- Projects with recognizable files but without one of Yard's supported layouts or run recipes can appear in Applications while remaining Terminal-only.
+
+## Requirements
+
+Yard uses tools only for the feature that needs them.
+
+| Feature | Requirements |
+| --- | --- |
+| Yard plugin | Omarchy 4.5+ with the Omarchy shell plugin runtime |
+| Project discovery | No extra dependency |
+| Runtime management | mise |
+| Laravel and Filament templates | PHP 8.3+, Composer, Node.js, npm |
+| Livewire, React, and Vue templates | PHP 8.3+, Composer, Node.js, npm, Git, Laravel CLI |
+| Statamic templates | PHP 8.3+, Composer |
+| Laravel for Go | Go 1.27+, Node.js, npm, Git, Laravel CLI |
+| Laravel for Rust | Rust 1.99+, Node.js, npm, Git, Laravel CLI |
+| Vanilla Go | Go 1.27+ |
+| Vanilla Rust | Rust 1.99+ and Cargo |
+| Vanilla TypeScript | Node.js and npm |
+| Local container services | Docker and administrator authorization |
+| Mailpit | systemd user services |
+| PHP `.test` domains | nginx, dnsmasq, NetworkManager, administrator authorization |
+
+Yard checks prerequisites before creating a project. It does not silently install missing runtimes or system packages. Composer and npm may download dependencies and run package lifecycle scripts as your user.
+
+## Installation
+
+Add Yard without enabling it, review the installed files, then put it on the bar:
+
+```bash
+omarchy plugin add https://github.com/jonascamitzryden/oma-yard.git
+
+# Review the installed plugin before enabling it.
+ls ~/.config/omarchy/plugins/camitzryden.yard
+omarchy plugin validate ~/.config/omarchy/plugins/camitzryden.yard
+
+omarchy bar put camitzryden.yard --section right
+```
+
+Open Yard by clicking the bar icon. You can also open the standalone window from the app launcher by searching for **Omarchy Yard**. Opening it again focuses the existing window.
+
+If the plugin does not appear after installation, see [Troubleshooting](#troubleshooting).
+
+The plugin is separate from the optional `.test` front door. Yard does not require nginx, dnsmasq, Docker, or administrator access for normal project discovery, runtime management, or starting PHP applications on loopback.
+
+## Using Yard
+
+The window has these sections:
+
+- **Yard** — overview and project shortcuts.
+- **Start** — create a project.
+- **Applications** — browse, inspect, and control projects.
+- **Services** — install and manage local services.
+- **PHP** — configure PHP settings per installed version.
+- **Lang** — install and select runtimes through mise.
+- **Settings** — project folders, `.test` domains, and update checks.
+
+### Start
+
+Start guides you through:
+
+1. Choose a project category: Laravel/PHP, content management, Go/Rust, or JavaScript/TypeScript.
+2. Choose a template.
+3. Review its description and requirements.
+4. Review database guidance where applicable.
+5. Name the project.
+6. Create it under the configured default project folder.
+7. Finish any setup tasks shown in Applications.
+
+Templates:
+
+- Laravel
+- Laravel with Livewire
+- Laravel with React
+- Laravel with Vue
+- Filament
+- Statamic
+- Laravel for Go
+- Laravel for Rust
+- Vanilla Go
+- Vanilla Rust
+- Vanilla TypeScript
+
+Project names start with a letter and may contain letters, numbers, and dashes.
+
+During creation, Yard downloads the framework scaffold. Composer, npm, Cargo, and Go commands may run package installers and build steps as your user. The Laravel CLI can be installed from Start when a template needs it.
+
+Yard does not run database migrations automatically. Go and Rust Laravel projects default to PostgreSQL in their upstream scaffolds; Yard does not change a project's database driver.
+
+### Applications
+
+Applications scans the configured project folders. It supports favorites, filters, hiding, and removing a project from Yard without deleting its files.
+
+The inspector shows:
+
+- Detected project type and runtimes.
+- Framework and frontend packages.
+- Database driver and local database availability.
+- Current URL and development port.
+- Setup and health status.
+- Browser, Editor, Terminal, and Folder actions.
+
+Health states:
+
+- **Setup needed** — a known setup action is required.
+- **Setup needed · Running** — the app is running but setup is incomplete.
+- **Running** — a Yard-owned development server is active.
+- **Running · No browser URL** — the server is active but has no detected local port, so Browser stays disabled.
+- **Stopped · Ready to start** — no setup blocker was detected and the project can be started.
+- **Ready to configure** — the project is recognized but needs configuration or a supported run recipe.
+- **Missing folder** — a project added manually no longer exists on disk.
+
+#### Start, Stop, and Browser
+
+These are separate actions:
+
+- **Start** starts a supported project. It is shown only when the project is not already running and has a supported run recipe.
+- **Stop** stops only a server Yard started. It is shown only while that server is running. Yard refuses to stop servers started from a terminal or another tool.
+- **Browser** opens an already-running project. It does not start anything. It is disabled until Start has run.
+
+For PHP projects, Start runs a PHP development server on a loopback port in the `81xx` range. Browser opens the project's `.test` address, so the optional front door must be installed for the name to resolve.
+
+For Laravel Go and Rust projects, Start runs `npm run dev` or `laravel dev` and Browser opens `http://127.0.0.1:8000`.
+
+For Vanilla TypeScript, Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite listener. For Vanilla Go and Rust, Start runs `go run .` or `cargo run`; Browser opens the loopback listener Yard finds in the project folder. If there is no listener, Start still reports the project as running and Browser remains disabled.
+
+**Terminal** opens a shell in the project folder. **Editor** opens the project in your editor. **Folder** opens the file manager. **Remove from Yard** removes a manually added project from the list; it never deletes project files.
+
+#### Setup actions
+
+Setup actions may include:
+
+- Run `composer install`.
+- Run `npm install`.
+- Build the frontend with `npm run build`.
+- Install or start the matching local database service.
+- Check migration status.
+- Open a project terminal to run `laravel migrate`.
+
+Install, build, and migration commands open in a visible terminal so you can see what runs. These actions are explicit. Yard does not run dependency installs, migrations, or database changes during background scanning.
+
+For Laravel Go and Rust, **Check migration status** runs the read-only `laravel migrate:status` command. If migrations are pending, **Run migrations in Terminal** opens a visible terminal with `laravel migrate` without `--force`, so framework confirmation remains visible.
+
+Installing a database service does not change a project's database driver. Switching a project from PostgreSQL to SQLite, MySQL, or MariaDB requires framework-specific dependency and configuration changes.
+
+### Services
+
+Yard installs services on loopback and exposes them only to this computer.
+
+Services and `.test` domains are development tools, not production
+infrastructure.
+
+| Service | Port | Notes |
+| --- | --- | --- |
+| Mailpit | `8025` web UI, `1025` SMTP | systemd user service; removing it deletes caught mail |
+| MySQL 8.4 | `3306` | Docker; root user with no password |
+| MariaDB 11.8 | `3306` | Docker; root user with no password |
+| PostgreSQL 18 | `5432` | Docker; `postgres` user, local connections trusted |
+| MongoDB | `27017` | Docker; `admin` / `admin123` |
+| Redis 7 | `6379` | Docker; no authentication |
+| Valkey 8 | `6379` | Docker; no authentication |
+| Meilisearch 1.12 | `7700` | Docker; development mode with a key generated by Yard |
+| Typesense 27.1 | `8108` | Docker; development search service |
+| MinIO | `9000` API, `9001` console | Docker; `minioadmin` / `minioadmin` |
+
+MySQL and MariaDB both use port `3306`, so only one can run at a time. Redis and Valkey both use port `6379`, so only one can run at a time.
+
+Mailpit is downloaded from its GitHub releases, verified, and run with a systemd user unit. Docker services use `--restart unless-stopped`, so they return when Docker starts. Meilisearch's key is stored in Yard's private state directory, not written into a project.
+
+Services can persist data. Removing a container removes its container data. Removing Mailpit deletes the mail it caught. The Services pane calls this out before removal.
+
+The credentials above are development defaults. Do not expose these services to a network or use them for production data.
+
+### Lang
+
+Lang manages runtime versions through mise:
+
+- **Install** adds a runtime version.
+- **Use** selects a global or project-specific version.
+- **Remove** refuses versions still used by a project or global pin.
+- PHP settings are stored per mise PHP version.
+
+Supported runtime catalog: PHP, Node.js, Go, Rust, Python, Ruby, Java, Elixir, Bun, Deno, Zig, .NET, Clojure, and Scala. System-installed versions are shown when mise does not manage them.
+
+Using a Node.js version for a project also writes `.nvmrc`. Open a new terminal after switching versions so the change takes effect.
+
+### PHP
+
+The PHP page edits the loaded ini settings for each installed mise PHP version:
+
+- Memory limit.
+- Maximum upload size.
+- Maximum post size.
+
+It can also open the loaded ini file. Invalid sizes are rejected.
+
+### Settings
+
+Settings manages:
+
+- Project folders Yard scans.
+- The default folder for new projects.
+- Optional local `.test` domains.
+- Update-check preferences.
+
+Removing a project folder from Settings only removes it from Yard's scan; it never deletes project files. Preferences are stored in:
+
+```text
+~/.config/omarchy/yard.json
+```
+
+Yard's runtime state, server PIDs, service markers, and generated front-door configuration are stored in:
+
+```text
+~/.local/state/yard
+```
+
+When `XDG_STATE_HOME` or `XDG_CONFIG_HOME` are set, Yard uses those locations instead.
+
+## Update checks
+
+Settings can check:
+
+- Yard releases.
+- mise-managed PHP, Node.js, Go, and Rust releases.
+- Mailpit releases.
+
+Checks are manual by default. Optional automatic checks run at most once per day when Yard opens. Checks use bounded HTTPS requests and cached results. They never install or update anything automatically.
+
+To update Yard, review the change through Omarchy's plugin updater:
+
+```bash
+omarchy plugin update camitzryden.yard
+```
+
+Database and search container image updates remain manual because changing them may affect compatibility or data.
+
+## Local `.test` domains
+
+The front door is optional and applies to PHP projects with `public/index.php`.
+
+Install it from Settings or the terminal:
+
+```bash
+~/.config/omarchy/plugins/camitzryden.yard/bin/yard front install
+```
+
+It may ask for administrator authorization to:
+
+- Install and configure nginx and dnsmasq.
+- Create Yard system services.
+- Add the `yard0` NetworkManager connection.
+
+Yard serves `.test` names through loopback. It does not replace Wi-Fi DNS or forward ordinary DNS queries. Yard refuses to replace an unexpected existing `yard0` connection or an active or enabled system nginx service.
+
+Check status:
+
+```bash
+~/.config/omarchy/plugins/camitzryden.yard/bin/yard front status
+```
+
+Disable only the route:
+
+```bash
+~/.config/omarchy/plugins/camitzryden.yard/bin/yard front down
+```
+
+Remove Yard-owned front-door configuration before removing the plugin:
+
+```bash
+~/.config/omarchy/plugins/camitzryden.yard/bin/yard front uninstall
+```
+
+Uninstall keeps nginx and dnsmasq packages, logs, project files, containers, and Yard state files. It removes only Yard-owned configuration and services.
+
+## Security and privacy
+
+- Plugins run with your permissions inside the long-running Omarchy shell.
+- Project commands run as your user unless an explicitly documented system action is requested.
+- Composer, npm, and package setup scripts can execute code from downloaded packages.
+- Yard never displays or logs `.env` credentials.
+- Update checks never execute downloaded content.
+- Database and service ports are bound to loopback.
+- Administrator actions run in a visible terminal or through the system authorization prompt.
+- Container credentials are for local development only.
+- Removing a service can delete its data. The confirmation calls this out.
+
+Security reports should not be filed as public issues. See [SECURITY.md](SECURITY.md) for the private reporting process.
+
+## Troubleshooting
+
+### The plugin is not visible
+
+Validate the installed copy, then refresh the shell:
+
+```bash
+omarchy plugin validate ~/.config/omarchy/plugins/camitzryden.yard
+omarchy-shell shell rescanPlugins
+omarchy restart shell
+```
+
+Yard runs from the installed plugin copy, not from a development checkout. After changing a checkout, sync or reinstall it before testing in the shell.
+
+### Start is missing or disabled
+
+- PHP projects need `public/index.php`.
+- Laravel Go and Rust projects need their `package.json` dev script and expected runtime.
+- Missing runtimes, Composer, npm, or the Laravel CLI can block creation or startup.
+- Finish setup actions in Applications first.
+- Check the project Terminal for the command's error output.
+
+### Stop does not stop an application
+
+Yard stops only servers it started and still tracks. A server started from a terminal, an editor, or another process manager is treated as external. Stop it from the tool that started it.
+
+If Yard's tracked server has already exited, refresh Applications; the stale state clears on the next scan.
+
+### Browser is disabled
+
+Browser only opens a running project. Click Start first. For PHP projects, install the optional `.test` front door before using the `.test` address.
+
+### A `.test` name does not resolve
+
+```bash
+~/.config/omarchy/plugins/camitzryden.yard/bin/yard front status
+```
+
+If the status is incomplete, reinstall or repair the front door from Settings. Check that the `yard0` connection exists and that ordinary DNS still works. Yard refuses to make DNS changes when normal DNS is already failing.
+
+### A port is already in use
+
+- PHP projects use loopback ports in the `81xx` range.
+- Laravel Go and Rust use `8000`.
+- MySQL and MariaDB share `3306`.
+- Redis and Valkey share `6379`.
+
+Stop the other process or remove the conflicting service before starting another.
+
+### A database is unavailable
+
+Install and start the matching service in Services, then check the project's `.env` or `DATABASE_URL`. Yard does not rewrite project database configuration.
+
+For Laravel Go and Rust, run migration checks again after the database is reachable. If the check cannot connect, run `laravel migrate` in the project Terminal and read the error there.
+
+### TypeScript or another Node.js project does not start
+
+Start is shown for a `package.json` project when it has a `dev` script and depends on Vite. It also needs `node_modules`. If Start is missing, install dependencies and run the project in Terminal:
+
+```bash
+npm install
+npm run dev -- --host 127.0.0.1
+```
+
+Vite prints its actual local URL. Use `npm run build` for a production build. Projects without a supported run recipe stay Terminal-only.
+
+### A service fails to install
+
+Docker services require Docker and administrator authorization. Mailpit does not use Docker; it needs a working systemd user session.
+
+Check for a port conflict first, then read the error shown in Yard. Removing a service deletes its data, so back up anything you need first.
+
+### Update checks fail
+
+Update checks need network access to GitHub. Offline checks report an unavailable result and do not change anything. Automatic checking is optional and runs at most once per day.
+
+## Development
+
+Run the local checks from the repository root:
+
+```bash
+omarchy plugin validate .
+qmllint -I "$OMARCHY_PATH/shell" ./*.qml
+bash -n bin/yard bin/yard-ensure bin/lib/*.sh
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor workflow and public repository requirements.
+
+## Removal
+
+Remove Yard-owned services and front-door configuration before removing the plugin:
+
+1. Remove services you installed if you no longer need their data.
+2. If you installed `.test` domains, run:
+
+   ```bash
+   ~/.config/omarchy/plugins/camitzryden.yard/bin/yard front uninstall
+   ```
+
+3. Remove the plugin:
+
+   ```bash
+   omarchy plugin remove camitzryden.yard
+   ```
+
+Yard's settings and state are kept so a later reinstall can reuse them. To delete them as well:
+
+```bash
+rm -rf ~/.config/omarchy/yard.json ~/.local/state/yard
+```
+
+Adjust those paths if you set `XDG_CONFIG_HOME` or `XDG_STATE_HOME`.
+
+`front uninstall` keeps nginx and dnsmasq packages, logs, project files, and containers. Removing a service is what deletes its container data.
+
+## License
+
+Yard is released under the MIT license. See `LICENSE`.

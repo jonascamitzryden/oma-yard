@@ -1,0 +1,766 @@
+#!/usr/bin/env bash
+# Local runtime status and switching for the Yard plugin.
+# Add a language with one catalog line: mise-tool|Label|Role|system-binary
+# The id is the mise tool name. The system binary is looked up under /usr/bin
+# and is never taken from outside input.
+
+set -euo pipefail
+
+die() {
+  local error="$1" detail="${2:-}"
+  if [[ -n "$detail" ]]; then
+    detail=$(flatten_notice "$detail" 2000)
+  fi
+  if [[ -n "$detail" ]]; then
+    jq -cn --arg error "$error" --arg detail "$detail" '{ok:false, error:$error, detail:$detail}'
+  else
+    jq -cn --arg error "$error" '{ok:false, error:$error}'
+  fi
+  exit 1
+}
+
+cancel() {
+  jq -cn --arg error "$1" '{ok:false, error:$error}'
+  exit 1
+}
+
+version_ok() {
+  [[ "$1" =~ ^(latest|lts|[0-9]+(\.[0-9]+){0,3})$ ]]
+}
+
+name_ok() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ && "$1" != *..* ]]
+}
+
+token_ok() {
+  [[ "$1" =~ ^[a-z][a-z0-9]{0,15}$ ]]
+}
+
+label_ok() {
+  [[ "$1" =~ ^[A-Za-z0-9.+#\ -]{1,32}$ ]]
+}
+
+path_ok() {
+  [[ "$1" =~ ^/[A-Za-z0-9._+/-]+$ && "$1" != *..* ]]
+}
+
+bin_name_ok() {
+  [[ "$1" =~ ^[a-z][a-z0-9-]{0,24}$ && "$1" != *..* && "$1" != *--* ]]
+}
+
+sanitize() {
+  local text="$1"
+  text=$(printf '%s' "$text" | tr -d '\000-\037<>&' | tr '\n' ' ' || true)
+  printf '%.240s' "$text"
+}
+
+# One line for a notification body, a log line, or an agent prompt.
+# The toast draws the body as styled text and turns https:// into a link, so
+# the characters it would interpret are deleted rather than escaped.
+flatten_notice() {
+  local text="$1" max="${2:-2000}"
+  [[ "$max" =~ ^[0-9]+$ ]] || max=2000
+  text=$(printf '%s' "$text" | tr '\000-\037\177' ' ' | tr -d '<>&' | tr -s '[:space:]' ' ')
+  text=$(printf '%s' "$text" | sed -E 's~[Hh][Tt][Tt][Pp][Ss]?://~~g')
+  text=${text#"${text%%[![:space:]]*}"}
+  text=${text%"${text##*[![:space:]]}"}
+  printf '%s' "${text:0:max}"
+}
+
+notice_is_flag() {
+  case "$1" in
+    -g | --glyph | -u | --urgency | --app-name | -i | --icon | -t | --expire-time | --image | -r | --replace-id | -p | --print-id | --transient | --sticky | --exec | --action | --with | --help | -h) return 0 ;;
+    --glyph=* | --urgency=* | --app-name=* | --icon=* | --expire-time=* | --image=* | --replace-id=*) return 0 ;;
+  esac
+  return 1
+}
+
+retype_error() {
+  case "$1" in
+    "invalid name" | "invalid path" | "that name is already in use." | "that folder is not a project." | "the list is full." | "the hidden list is full." | "unknown project" | "Use a name that starts with a letter. Letters, numbers, and dashes only." | "A folder with that name is already in ~/Projects." | "Yard is already creating an application." | "Install the Laravel CLI first.") return 0 ;;
+  esac
+  return 1
+}
+
+catalog_rows() {
+  printf '%s\n' \
+    'php|PHP|Laravel|php' \
+    'node|Node.js|Laravel frontend|node' \
+    'go|Go|Laravel for Go|go' \
+    'rust|Rust|Laravel for Rust|rustc' \
+    'python|Python|Python|python3' \
+    'ruby|Ruby|Ruby|ruby' \
+    'java|Java|Java|java' \
+    'elixir|Elixir|Elixir|elixir' \
+    'bun|Bun|Bun|bun' \
+    'deno|Deno|Deno|deno' \
+    'zig|Zig|Zig|zig' \
+    'dotnet|.NET|.NET|dotnet' \
+    'clojure|Clojure|Clojure|clojure' \
+    'scala|Scala|Scala|scala'
+}
+
+known_tool() {
+  local want="$1" row id
+  while IFS= read -r row; do
+    id=${row%%|*}
+    [[ "$id" == "$want" ]] && return 0
+  done < <(catalog_rows)
+  return 1
+}
+
+mise_bin() {
+  if [[ -n "${YARD_MISE:-}" && ${YARD_MISE} =~ ^/[A-Za-z0-9._+/-]+$ && -x ${YARD_MISE} ]]; then
+    printf '%s\n' "$YARD_MISE"
+    return
+  fi
+  command -v mise 2>/dev/null || true
+}
+
+bin_root() {
+  if [[ -n "${YARD_BIN_ROOT:-}" && ${YARD_BIN_ROOT} =~ ^/[A-Za-z0-9._+/-]+$ && -d ${YARD_BIN_ROOT} ]]; then
+    printf '%s\n' "$YARD_BIN_ROOT"
+    return
+  fi
+  printf '%s\n' /usr/bin
+}
+
+pick_version() {
+  local out="$1"
+  out=${out//$'\r'/}
+  out=${out%%$'\n'*}
+  if [[ "$out" == go* ]]; then
+    out=${out#go}
+  fi
+  if [[ "$out" == rustc\ * ]]; then
+    out=${out#rustc }
+    out=${out%% *}
+  fi
+  if version_ok "$out"; then
+    printf '%s' "$out"
+    return 0
+  fi
+  local token=""
+  if [[ "$out" != *"<"* && "$out" != *">"* && "$out" != *"&"* && "$out" =~ ([0-9]+\.[0-9]+(\.[0-9]+){0,2}) ]]; then
+    token=${BASH_REMATCH[1]}
+  fi
+  if version_ok "$token"; then
+    printf '%s' "$token"
+  fi
+  return 0
+}
+
+system_version() {
+  local bin_name="$1" root bin out
+  token_ok "$bin_name" || return 0
+  root=$(bin_root)
+  bin="$root/$bin_name"
+  [[ -x "$bin" ]] || return 0
+  case "$bin_name" in
+    php) out=$("$bin" -r 'echo PHP_VERSION;' 2>/dev/null || true) ;;
+    node) out=$("$bin" -p 'process.versions.node' 2>/dev/null || true) ;;
+    go) out=$("$bin" env GOVERSION 2>/dev/null || true) ;;
+    rustc) out=$("$bin" --version 2>/dev/null || true) ;;
+    java) out=$("$bin" -version 2>&1 || true) ;;
+    python3|ruby|elixir|bun|deno|zig|dotnet|clojure|scala)
+      out=$("$bin" --version 2>&1 || true) ;;
+    *) return 0 ;;
+  esac
+  pick_version "$out"
+}
+
+run_mise() {
+  local log status err
+  log=$(mktemp)
+  set +e
+  "$@" >"$log" 2>&1
+  status=$?
+  set -e
+  if (( status != 0 )); then
+    err=$(sanitize "$(tail -n 5 "$log" | tr '\n' ' ')")
+    rm -f "$log"
+    [[ -n "$err" ]] || err="mise failed"
+    die "$err"
+  fi
+  rm -f "$log"
+}
+
+cmd_status() {
+  [[ $# -eq 0 ]] || die "status takes no arguments"
+  local mise="" ls_json="{}" row id label role bin_name version
+  local active_mise="" system="" active="" source="" installed_json="" obj=""
+  local -a objects=() versions=()
+  mise=$(mise_bin)
+  if [[ -n "$mise" ]]; then
+    ls_json=$("$mise" ls --json 2>/dev/null || true)
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$ls_json" || ls_json='{}'
+  fi
+
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    IFS='|' read -r id label role bin_name <<<"$row"
+    token_ok "$id" || continue
+    token_ok "$bin_name" || continue
+    label_ok "$label" || label="$id"
+    label_ok "$role" || role=""
+
+    active_mise=$(jq -r --arg tool "$id" '
+      .[$tool] // []
+      | map(select(.installed == true and .active == true))
+      | .[0].version // empty
+    ' <<<"$ls_json")
+    version_ok "$active_mise" || active_mise=""
+
+    versions=()
+    while IFS= read -r version; do
+      version_ok "$version" || continue
+      versions+=("$version")
+    done < <(jq -r --arg tool "$id" '
+      .[$tool] // [] | .[] | select(.installed == true) | .version // empty
+    ' <<<"$ls_json" | sort -Vu)
+
+    if (( ${#versions[@]} )); then
+      installed_json=$(printf '%s\n' "${versions[@]}" | jq -R . | jq -sc .)
+    else
+      installed_json='[]'
+    fi
+
+    system=$(system_version "$bin_name" || true)
+    if [[ -n "$active_mise" ]]; then
+      active=$active_mise
+      source=mise
+    elif [[ -n "$system" ]]; then
+      active=$system
+      source=system
+    else
+      active=""
+      source=none
+    fi
+    if [[ "$installed_json" == "[]" && -z "$system" && -z "$active" ]]; then
+      continue
+    fi
+
+    obj=$(jq -cn \
+      --arg id "$id" \
+      --arg label "$label" \
+      --arg role "$role" \
+      --arg active "$active" \
+      --arg source "$source" \
+      --arg system "$system" \
+      --argjson installed "$installed_json" \
+      '{id:$id, label:$label, role:$role, active:$active, source:$source, system:$system, installed:$installed}')
+    objects+=("$obj")
+  done < <(catalog_rows)
+
+  if (( ${#objects[@]} )); then
+    printf '%s\n' "${objects[@]}" | jq -sc --argjson mise "$([[ -n $mise ]] && echo true || echo false)" \
+      '{ok:true, mise:$mise, languages:.}'
+  else
+    jq -cn --argjson mise "$([[ -n $mise ]] && echo true || echo false)" \
+      '{ok:true, mise:$mise, languages:[]}'
+  fi
+}
+
+
+# A Rust or Go app in the park has no artisan file. Nginx still requires index.php.
+
+
+# Names the project list can show. Everything else in a lock file is skipped.
+
+
+# name, dir, linked, missing, hidden. Parked folders come first.
+
+
+# Dies in the current shell. Do not call this from a command substitution.
+
+
+# First accepted line in mise.toml, then .mise.toml. Same rule as read_pin.
+
+
+hook_bin() {
+  path_ok "$1" || return 1
+  [[ -f "$1" && -x "$1" ]] || return 1
+  printf '%s\n' "$1"
+}
+
+state_path() {
+  local dir
+  if [[ -n "${YARD_STATE:-}" ]]; then
+    path_ok "$YARD_STATE" || return 1
+    printf '%s\n' "$YARD_STATE"
+    return 0
+  fi
+  [[ -n "${HOME:-}" ]] || return 1
+  dir=${XDG_STATE_HOME:-$HOME/.local/state}/yard
+  path_ok "$dir" || return 1
+  printf '%s\n' "$dir"
+}
+
+ensure_state() {
+  local dir
+  dir=$(state_path) || return 1
+  mkdir -p "$dir" || return 1
+  printf '%s\n' "$dir"
+}
+
+
+# Prints "ok <version> <binary>", "missing <pin>", or "absent".
+# A dry run uses the project pin and does not ask mise which binary that is.
+
+
+is_dry() {
+  [[ "${YARD_DRY:-}" == "1" ]]
+}
+
+dry_line() {
+  is_dry || return 1
+  path_ok "${YARD_FAKE_LOG:-}" || die "dry run needs a log"
+  printf '%s\n' "$1" >> "$YARD_FAKE_LOG"
+  return 0
+}
+
+opener_bin() {
+  if [[ -n "${YARD_OPENER:-}" ]]; then
+    hook_bin "$YARD_OPENER"
+    return
+  fi
+  [[ -x /usr/bin/xdg-open ]] || return 1
+  printf '%s\n' /usr/bin/xdg-open
+}
+
+editor_bin() {
+  if [[ -n "${YARD_EDITOR:-}" ]]; then
+    hook_bin "$YARD_EDITOR"
+    return
+  fi
+  if [[ -x /usr/bin/zeditor ]]; then
+    printf '%s\n' /usr/bin/zeditor
+    return
+  fi
+  [[ -x /usr/bin/omarchy-launch-editor ]] || return 1
+  printf '%s\n' /usr/bin/omarchy-launch-editor
+}
+
+terminal_bin() {
+  if [[ -n "${YARD_TERMINAL:-}" ]]; then
+    hook_bin "$YARD_TERMINAL"
+    return
+  fi
+  [[ -x /usr/bin/xdg-terminal-exec ]] || return 1
+  printf '%s\n' /usr/bin/xdg-terminal-exec
+}
+
+# Foot exits 1 when its window is closed. Wait for the process to stay up,
+# then return. A later exit must not become "could not open the terminal".
+launch_terminal() {
+  local bin="$1" dir="$2" marker pid i
+  local -a terminal_args=()
+  shift 2
+  terminal_args=("--dir=$dir")
+  if (($#)); then
+    terminal_args+=(--hold -- "$@")
+  fi
+  marker=$(mktemp) || return 1
+  setsid --fork -- bash -c 'printf "%s\n" "$$" >"$1" || exit 1; shift; exec "$@"' \
+    bash "$marker" "$bin" "${terminal_args[@]}" </dev/null >/dev/null 2>&1 || {
+    rm -f "$marker"
+    return 1
+  }
+  pid=""
+  for ((i = 0; i < 25; i++)); do
+    if [[ -s "$marker" ]]; then
+      IFS= read -r pid <"$marker" || pid=""
+      break
+    fi
+    sleep 0.05
+  done
+  rm -f "$marker"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  for ((i = 0; i < 6; i++)); do
+    kill -0 "$pid" 2>/dev/null || return 1
+    sleep 0.05
+  done
+}
+
+open_http() {
+  local url="$1" bin port
+  [[ "$url" =~ ^http://127\.0\.0\.1:[0-9]{4,5}$ ]] || die "invalid address"
+  port=${url##*:}
+  [[ "$port" -ge 1024 && "$port" -le 65535 ]] || die "invalid address"
+  bin=$(opener_bin || true)
+  [[ -n "$bin" ]] || die "could not open the browser"
+  if dry_line "open $bin $url"; then
+    return 0
+  fi
+  "$bin" "$url" >/dev/null 2>&1 || die "could not open the browser"
+}
+
+open_site_url() {
+  local name="$1" url bin
+  name_ok "$name" || die "unknown project"
+  [[ "$name" != *..* ]] || die "invalid address"
+  url="http://${name}.test"
+  [[ "$url" =~ ^http://[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.test$ ]] || die "invalid address"
+  bin=$(opener_bin || true)
+  [[ -n "$bin" ]] || die "could not open the browser"
+  if dry_line "open $bin $url"; then
+    return 0
+  fi
+  "$bin" "$url" >/dev/null 2>&1 || die "could not open the browser"
+}
+
+
+plugin_root() {
+  local root
+  root=$(cd "$(dirname "$0")/.." && pwd)
+  path_ok "$root" || die "plugin path is not usable"
+  printf '%s\n' "$root"
+}
+
+hypr_bin() {
+  if [[ -n "${YARD_HYPRCTL:-}" ]]; then
+    hook_bin "$YARD_HYPRCTL"
+    return
+  fi
+  [[ -x /usr/bin/hyprctl ]] || return 1
+  printf '%s\n' /usr/bin/hyprctl
+}
+
+shell_bin() {
+  local bin
+  if [[ -n "${YARD_SHELL:-}" ]]; then
+    hook_bin "$YARD_SHELL"
+    return
+  fi
+  bin=$(command -v omarchy-shell 2>/dev/null || true)
+  path_ok "$bin" || return 1
+  [[ -x "$bin" ]] || return 1
+  printf '%s\n' "$bin"
+}
+
+cmd_window() {
+  [[ $# -eq 0 ]] || die "usage: yard window"
+  local hypr addr shell
+  hypr=$(hypr_bin || true)
+  if [[ -n "$hypr" ]]; then
+    addr=$("$hypr" clients -j 2>/dev/null | jq -r 'first(.[] | select(.title == "Omarchy Yard") | .address) // empty' || true)
+    if [[ "$addr" =~ ^0x[0-9a-fA-F]+$ ]]; then
+      if ! dry_line "focus $addr"; then
+        # Omarchy's dispatcher is Lua. A bare focuswindow address is parsed as code.
+        "$hypr" dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null 2>&1 \
+          || "$hypr" dispatch focuswindow "address:$addr" >/dev/null 2>&1 \
+          || true
+      fi
+      jq -cn '{ok:true, action:"window", focused:true}'
+      return
+    fi
+  fi
+  shell=$(shell_bin || true)
+  [[ -n "$shell" ]] || die "omarchy-shell is not available"
+  if ! dry_line "summon $shell"; then
+    "$shell" shell summon camitzryden.yard
+  fi
+  jq -cn '{ok:true, action:"window", focused:false}'
+}
+
+cmd_launcher() {
+  [[ $# -eq 0 ]] || die "usage: yard launcher"
+  local root icon program data dir dest tmp
+  root=$(plugin_root)
+  icon="$root/assets/yard.svg"
+  program="$root/bin/yard"
+  [[ -f "$icon" ]] || die "launcher icon is missing"
+  path_ok "$icon" || die "launcher icon is missing"
+  [[ -x "$program" ]] || die "launcher program is missing"
+  path_ok "$program" || die "launcher program is missing"
+  data=${XDG_DATA_HOME:-$HOME/.local/share}
+  path_ok "$data" || die "data home is not usable"
+  dir="$data/applications"
+  dest="$dir/camitzryden.yard.desktop"
+  if dry_line "launcher $dest"; then
+    jq -cn '{ok:true, action:"launcher", written:false}'
+    return
+  fi
+  mkdir -p "$dir"
+  tmp=$(mktemp "$dir/.camitzryden.yard.XXXXXX")
+  {
+    printf '%s\n' \
+      '[Desktop Entry]' \
+      'Type=Application' \
+      'Version=1.0' \
+      'Name=Omarchy Yard' \
+      'GenericName=Laravel' \
+      'Comment=Applications, services, and PHP' \
+      "Exec=$program window" \
+      "TryExec=$program" \
+      "Icon=$icon" \
+      'Terminal=false' \
+      'Categories=Development;' \
+      'Keywords=Yard;Laravel;PHP;Node;Herd;' \
+      'StartupNotify=false'
+  } > "$tmp"
+  if [[ -f "$dest" ]] && cmp -s "$tmp" "$dest"; then
+    rm -f "$tmp"
+    jq -cn '{ok:true, action:"launcher", written:false}'
+    return
+  fi
+  mv "$tmp" "$dest"
+  jq -cn '{ok:true, action:"launcher", written:true}'
+}
+
+# A fixed HTTPS download. The body is stored and checked. It is never run as a shell script.
+# YARD_RELEASE_ROOT is a test fixture and is honored only while YARD_FAKE_LOG is set.
+release_fetch() {
+  local url="$1" dest="$2" cap="$3" timeout_sec="${4:-120}" root base size
+  [[ "$cap" =~ ^[0-9]+$ ]] || return 1
+  [[ "$timeout_sec" =~ ^[0-9]+$ ]] || return 1
+  (( timeout_sec >= 1 && timeout_sec <= 300 )) || return 1
+  [[ "$url" == https://* ]] || return 1
+  if [[ -n "${YARD_FAKE_LOG:-}" && -n "${YARD_RELEASE_ROOT:-}" ]]; then
+    root="${YARD_RELEASE_ROOT}"
+    path_ok "$root" || return 1
+    [[ -d "$root" && ! -L "$root" ]] || return 1
+    case "$url" in
+      https://api.github.com/repos/laravel/cli-releases/releases/latest|https://api.github.com/repos/axllent/mailpit/releases/latest)
+        base="release.json"
+        ;;
+      https://api.github.com/repos/jonascamitzryden/omarchy-yard/releases)
+        base="yard-releases.json"
+        ;;
+      https://api.github.com/repos/jonascamitzryden/omarchy-yard/releases)
+        base="yard-releases.json"
+        ;;
+      https://github.com/laravel/cli-releases/releases/download/*|https://github.com/axllent/mailpit/releases/download/*)
+        base="${url##*/}"
+        [[ "$base" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+    [[ -f "$root/$base" && ! -L "$root/$base" ]] || return 1
+    size=$(stat -c '%s' "$root/$base" 2>/dev/null || true)
+    [[ "$size" =~ ^[0-9]+$ ]] || return 1
+    if (( size <= 0 || size > cap )); then
+      return 1
+    fi
+    cp -- "$root/$base" "$dest"
+    return 0
+  fi
+  curl -fsSL --proto '=https' --tlsv1.2 --max-time "$timeout_sec" --max-filesize "$cap" -o "$dest" -- "$url"
+}
+
+sha256_file() {
+  local sum
+  sum=$(sha256sum -- "$1" 2>/dev/null | awk 'NR==1 { print $1 }' || true)
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$sum"
+}
+
+# One line: "<64 hex> *<asset>" or "<64 hex>  <asset>".
+sha_sidecar_ok() {
+  local file="$1" hex="$2" asset="$3" line got name
+  IFS= read -r line < "$file" || return 1
+  line=${line//$'\r'/}
+  [[ "$line" =~ ^([0-9a-f]{64})([[:space:]]+\*?([A-Za-z0-9._-]+))?[[:space:]]*$ ]] || return 1
+  got="${BASH_REMATCH[1]}"
+  name="${BASH_REMATCH[3]}"
+  [[ "$got" == "$hex" ]] || return 1
+  if [[ -n "$name" ]]; then
+    [[ "$name" == "$asset" ]] || return 1
+  fi
+}
+
+# Prints the asset URL and the sha256 hex, one per line.
+release_asset() {
+  local json="$1" asset="$2" prefix="$3" tag url digest hex count
+  tag=$(jq -r '.tag_name // empty' "$json" 2>/dev/null || true)
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  count=$(jq -r --arg name "$asset" '[.assets[] | select(.name == $name)] | length' "$json" 2>/dev/null || true)
+  [[ "$count" == "1" ]] || return 1
+  url=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .browser_download_url // empty' "$json" 2>/dev/null || true)
+  digest=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // empty' "$json" 2>/dev/null || true)
+  [[ "$url" == "${prefix}/${tag}/${asset}" ]] || return 1
+  [[ "$digest" =~ ^sha256:([0-9a-f]{64})$ ]] || return 1
+  hex="${BASH_REMATCH[1]}"
+  printf '%s\n%s\n' "$url" "$hex"
+}
+
+# The published Mailpit archive is the binary plus LICENSE and README.md.
+
+
+yard_self() {
+  realpath "$0" 2>/dev/null || true
+}
+
+error_log_dir() {
+  if [[ -n "${YARD_FAKE_LOG:-}" && -z "${YARD_STATE:-}" ]]; then
+    return 1
+  fi
+  state_path
+}
+
+append_error_log() {
+  local line="$1" dir file tmp bytes
+  dir=$(error_log_dir) || return 0
+  file="$dir/error.log"
+  umask 077
+  mkdir -p "$dir" || return 0
+  touch "$file" || return 0
+  chmod 600 "$file" || return 0
+  printf '%s\n' "$line" >> "$file" || return 0
+  bytes=$(wc -c < "$file" || echo 0)
+  if (( bytes > 65536 )); then
+    tmp=$(mktemp "$dir/error.trim.XXXXXX")
+    tail -c 65536 "$file" | sed '1d' > "$tmp" || true
+    mv "$tmp" "$file"
+    chmod 600 "$file" || true
+  fi
+}
+
+cmd_notify() {
+  [[ $# -eq 6 ]] || die "usage: yard notify <headline> <label> <description> <fallback> <command> <detail>"
+  local headline label description fallback command detail self stamp line
+  local -a argv=()
+  if retype_error "$3" || retype_error "$6"; then
+    return 0
+  fi
+  headline=$(flatten_notice "$1" 200)
+  label=$(flatten_notice "$2" 80)
+  description=$(flatten_notice "$3" 2000)
+  fallback=$(flatten_notice "$4" 2000)
+  detail=$(flatten_notice "$6" 2000)
+  if retype_error "$description" || retype_error "$detail"; then
+    return 0
+  fi
+  [[ -n "$headline" ]] || headline="Yard"
+  [[ -n "$label" ]] || label="Fix with AI"
+  if [[ -z "$description" ]] || notice_is_flag "$description"; then
+    description=$fallback
+  fi
+  if [[ -z "$description" ]] || notice_is_flag "$description"; then
+    description="Yard could not finish that."
+  fi
+  [[ -n "$detail" ]] || detail=$description
+  command=$5
+  token_ok "$command" || command="yard"
+  self=$(yard_self)
+  [[ -n "$self" ]] || return 0
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [[ "$detail" != "$description" ]]; then
+    line="$stamp $command $description | $detail"
+  else
+    line="$stamp $command $description"
+  fi
+  append_error_log "$line"
+  argv=(
+    omarchy-notification-send
+    -u normal
+    "$headline" "$description"
+    --action "$label"
+    "$self" agent-error
+    --with "$detail"
+  )
+  if [[ -n "${YARD_FAKE_LOG:-}" ]]; then
+    printf '%s\0' "${argv[@]}" | jq -Rsc '{notify:true, argv:split("\u0000")[:-1]}' >> "$YARD_FAKE_LOG"
+    return 0
+  fi
+  exec "${argv[@]}"
+}
+
+cmd_agent_error() {
+  [[ $# -ge 1 ]] || die "usage: yard agent-error <error>"
+  local detail="$*" plugin log prompt bin
+  detail=$(flatten_notice "$detail" 2000)
+  [[ -n "$detail" ]] || detail="Yard could not finish that."
+  bin=$(yard_self)
+  plugin=$(dirname "$(dirname "$bin")")
+  log=$(error_log_dir) || log=""
+  if [[ -n "$log" ]]; then
+    log="$log/error.log"
+  else
+    log="unavailable"
+  fi
+  prompt=$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
+    "Yard reported an error in the Omarchy plugin at ${plugin}." \
+    "Error: ${detail}" \
+    "The log is ${log}." \
+    "Leave .env unread. Leave the global mise pin unchanged. Leave running services alone unless the failure is inside Yard.")
+  prompt=${prompt:0:3500}
+  if [[ -n "${YARD_FAKE_LOG:-}" && -z "${YARD_AGENT_LIVE:-}" ]]; then
+    printf '%s\0' --pick --prompt "$prompt" | jq -Rsc '{agent:true, argv:split("\u0000")[:-1]}' >> "$YARD_FAKE_LOG"
+    return 0
+  fi
+  exec omarchy-agent --pick --prompt "$prompt"
+}
+
+
+# Runs one installer step. The program and its arguments are separate words.
+# A question from the installer stops the step. Nothing here is sent through a shell string.
+
+
+# Official layout: one directory, the laravel binary, and the two text files.
+
+
+# Libraries use namespaced port probes; source order must not override helpers.
+yard_lib=$(cd "$(dirname "$0")/lib" && pwd)
+source "$yard_lib/sites.sh"
+source "$yard_lib/php.sh"
+source "$yard_lib/dev.sh"
+source "$yard_lib/lang.sh"
+source "$yard_lib/services.sh"
+source "$yard_lib/settings.sh"
+source "$yard_lib/updates.sh"
+source "$yard_lib/front.sh"
+source "$yard_lib/create.sh"
+source "$yard_lib/pick.sh"
+
+command_name=${1:-}
+[[ -n "$command_name" ]] || die "missing command"
+shift
+case "$command_name" in
+  status) cmd_status "$@" ;;
+  sites) cmd_sites "$@" ;;
+  isolate) cmd_isolate "$@" ;;
+  unisolate) cmd_unisolate "$@" ;;
+  use) cmd_use "$@" ;;
+  unuse) cmd_unuse "$@" ;;
+  releases) cmd_releases "$@" ;;
+  open) cmd_open "$@" ;;
+  dev-stop) cmd_dev_stop "$@" ;;
+  dev-start) cmd_dev_start "$@" ;;
+  browser) cmd_browser "$@" ;;
+  setup-check) cmd_setup_check "$@" ;;
+  migrate-terminal) cmd_migrate_terminal "$@" ;;
+  project-action) cmd_project_action "$@" ;;
+  front-terminal) cmd_front_terminal "$@" ;;
+  star) cmd_star "$@" ;;
+  phpini) cmd_phpini "$@" ;;
+  services) cmd_services "$@" ;;
+  service) cmd_service "$@" ;;
+  service-install) cmd_service_install "$@" ;;
+  service-remove) cmd_service_remove "$@" ;;
+  settings) cmd_settings "$@" ;;
+  updates) cmd_updates "$@" ;;
+  launcher) cmd_launcher "$@" ;;
+  window) cmd_window "$@" ;;
+  ensure) cmd_ensure "$@" ;;
+  front) cmd_front "$@" ;;
+  install) cmd_install "$@" ;;
+  lang-add) cmd_lang_add "$@" ;;
+  remove) cmd_remove "$@" ;;
+  update) cmd_update "$@" ;;
+  pick) cmd_pick "$@" ;;
+  create) cmd_create "$@" ;;
+  create-run) cmd_create_run "$@" ;;
+  create-status) cmd_create_status "$@" ;;
+  create-info) cmd_create_info "$@" ;;
+  cli-install) cmd_cli_install "$@" ;;
+  notify) cmd_notify "$@" ;;
+  agent-error) cmd_agent_error "$@" ;;
+  link) cmd_link "$@" ;;
+  unlink) cmd_unlink "$@" ;;
+  hide) cmd_hide "$@" ;;
+  show) cmd_show "$@" ;;
+  *) die "unknown command" ;;
+esac

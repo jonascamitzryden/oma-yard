@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "camitzryden.yard",
+  "name": "Yard",
+  "version": "0.1.0-beta.1",
+  "author": "camitzryden",
+  "license": "MIT",
+  "description": "Applications, services, and PHP, Node.js, Go, and Rust runtimes",
+  "kinds": ["bar-widget", "panel"],
+  "entryPoints": { "barWidget": "BarWidget.qml", "panel": "YardWindow.qml" },
+  "barWidget": {
+    "displayName": "Yard",
+    "description": "Applications, services, and runtime versions",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

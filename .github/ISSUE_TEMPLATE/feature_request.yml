@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest an improvement to Yard.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the user problem first. Do not include secrets or private project data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What user workflow is difficult or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and considerations
+      description: Mention project ecosystems, services, privileges, downloads, or process ownership affected.
