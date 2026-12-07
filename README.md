@@ -357,6 +357,8 @@ Yard runs from the installed plugin copy, not from a development checkout. After
 - Laravel Go and Rust projects need their `package.json` dev script and expected runtime.
 - Missing runtimes, Composer, npm, or the Laravel CLI can block creation or startup.
 - Finish setup actions in Applications first.
+- If you install dependencies in an external terminal while Yard is open, click
+  **Refresh** in Applications or reopen the Applications page.
 - Check the project Terminal for the command's error output.
 
 ### Stop does not stop an application

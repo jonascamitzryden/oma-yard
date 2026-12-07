@@ -355,15 +355,28 @@ Item {
           }
         }
 
-        Button {
-          text: root.phrases ? root.phrases.t("apps.add") : ""
-          bordered: false
-          selected: root.addOpen
-          fontSize: Style.font.bodySmall
-          enabled: root.host && !root.host.busy
-          onClicked: {
-            root.addOpen = !root.addOpen
-            if (!root.addOpen) root.stopPick()
+        Row {
+          width: parent.width
+          spacing: Style.space(4)
+
+          Button {
+            text: root.phrases ? root.phrases.t("apps.add") : ""
+            bordered: false
+            selected: root.addOpen
+            fontSize: Style.font.bodySmall
+            enabled: root.host && !root.host.busy
+            onClicked: {
+              root.addOpen = !root.addOpen
+              if (!root.addOpen) root.stopPick()
+            }
+          }
+
+          Button {
+            text: root.phrases ? root.phrases.t("apps.refresh") : ""
+            bordered: false
+            fontSize: Style.font.bodySmall
+            enabled: root.host && !root.host.busy && !root.host.sitesLoading
+            onClicked: root.host.refreshSites()
           }
         }
 
@@ -1127,6 +1140,21 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       onClicked: pane.choose(row.modelData.name)
+    }
+  }
+
+  Timer {
+    id: sitesRefreshTimer
+    interval: 5000
+    repeat: true
+    running: root.visible && root.host && root.host.page === "apps"
+    onRunningChanged: {
+      if (!running || !root.host) return
+      root.host.refreshSites()
+      restart()
+    }
+    onTriggered: {
+      if (root.host) root.host.refreshSites()
     }
   }
 

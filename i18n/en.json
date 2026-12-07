@@ -200,6 +200,7 @@
   "apps.terminal": "Terminal",
   "apps.folder": "Folder",
   "apps.add": "Add an application",
+  "apps.refresh": "Refresh",
   "apps.addName": "Name",
   "apps.addPath": "Folder path",
   "apps.addButton": "Add",
