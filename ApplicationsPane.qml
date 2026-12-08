@@ -355,9 +355,9 @@ Item {
           }
         }
 
-        Row {
+        Column {
           width: parent.width
-          spacing: Style.space(4)
+          spacing: Style.space(2)
 
           Button {
             text: root.phrases ? root.phrases.t("apps.add") : ""
@@ -375,7 +375,7 @@ Item {
             text: root.phrases ? root.phrases.t("apps.refresh") : ""
             bordered: false
             fontSize: Style.font.bodySmall
-            enabled: root.host && !root.host.busy && !root.host.sitesLoading
+            enabled: root.host && !root.host.busy
             onClicked: root.host.refreshSites()
           }
         }
@@ -1151,7 +1151,6 @@ Item {
     onRunningChanged: {
       if (!running || !root.host) return
       root.host.refreshSites()
-      restart()
     }
     onTriggered: {
       if (root.host) root.host.refreshSites()

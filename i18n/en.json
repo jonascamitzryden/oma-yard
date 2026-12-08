@@ -183,7 +183,7 @@
   "apps.runNpm": "Run npm install",
   "apps.runBuild": "Build frontend",
   "apps.openingProjectTerminal": "Opening project terminal for %1…",
-  "apps.projectTerminalOpened": "A project terminal opened. Complete the command, then refresh Applications.",
+  "apps.projectTerminalOpened": "A project terminal opened. This list updates when that command finishes.",
   "apps.composerInstall": "Run composer install in this folder.",
   "apps.composerOne": "Run composer install in this folder. %1 from composer.lock is not installed.",
   "apps.composerMany": "Run composer install in this folder. %1 packages from composer.lock are not installed, including %2.",

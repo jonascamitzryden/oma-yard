@@ -31,6 +31,7 @@ Item {
   property var phpini: ({ memory: "", upload: "", post: "", ini: "", version: "" })
   property bool phpReady: false
   property bool phpRefreshPending: false
+  property bool sitesRefreshPending: false
   property var releaseLists: ({})
   property string jobOut: ""
   property bool createCli: true
@@ -291,9 +292,20 @@ Item {
   }
 
   function refreshSites() {
-    if (previewMode || sitesProc.running) return
+    if (previewMode) return
+    if (sitesProc.running) {
+      sitesRefreshPending = true
+      return
+    }
+    sitesRefreshPending = false
     sitesProc.command = [yardProgram(), "sites"]
     sitesProc.running = true
+  }
+
+  function finishSitesRefresh() {
+    if (!sitesRefreshPending || previewMode) return
+    sitesRefreshPending = false
+    Qt.callLater(function() { refreshSites() })
   }
 
   function refreshServices() {
@@ -339,8 +351,14 @@ Item {
 
   function applySites(raw) {
     var data
-    try { data = JSON.parse(String(raw || "")) } catch (e) { return }
-    if (!data || data.ok !== true || !Array.isArray(data.sites)) return
+    try { data = JSON.parse(String(raw || "")) } catch (e) {
+      finishSitesRefresh()
+      return
+    }
+    if (!data || data.ok !== true || !Array.isArray(data.sites)) {
+      finishSitesRefresh()
+      return
+    }
     var next = []
     var stillThere = selectedSite === ""
     for (var i = 0; i < data.sites.length && next.length < 40; i++) {
@@ -418,6 +436,7 @@ Item {
       }
       if (pick !== "") selectedSite = pick
     }
+    finishSitesRefresh()
   }
 
   function patchSite(name, fields) {
