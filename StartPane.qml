@@ -53,6 +53,20 @@ Item {
     return out
   }
 
+  function recipeShown(option) {
+    if (!option) return false
+    var q = host && host.query ? String(host.query).trim().toLowerCase() : ""
+    if (q === "") return true
+    if (option.value === kind) return true
+    return String(option.label || "").toLowerCase().indexOf(q) >= 0
+  }
+
+  readonly property color ink: {
+    var tone = Commons.Color.accent
+    var light = 0.299 * tone.r + 0.587 * tone.g + 0.114 * tone.b
+    return light > 0.62 ? "#141414" : "#f4f4f4"
+  }
+
   function selectedRecipe() {
     for (var i = 0; i < kindOrder.length; i++) {
       if (kindOrder[i].id === kind) return kindOrder[i]
@@ -177,20 +191,79 @@ Item {
       width: flick.width
       spacing: Style.space(10)
 
-      Column {
+      PlainText {
         width: parent.width
-        spacing: Style.space(2)
-        PlainText {
-          text: root.phrases ? root.phrases.t("start.title") : ""
-          font.pixelSize: Style.font.subtitle
-          font.bold: true
-        }
-        PlainText {
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.phrases ? root.phrases.t("start.intro") : ""
-          color: Qt.darker(Commons.Color.popups.text, 1.25)
-          font.pixelSize: Style.font.bodySmall
+        wrapMode: Text.WordWrap
+        text: root.phrases ? root.phrases.t("start.intro") : ""
+        color: Qt.darker(Commons.Color.popups.text, 1.25)
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      Rectangle {
+        visible: root.host && root.host.createInfoReady && root.currentRecipe !== null
+        width: parent.width
+        radius: Style.cornerRadius
+        color: Qt.alpha(Commons.Color.popups.text, 0.045)
+        implicitHeight: requirementColumn.implicitHeight + Style.space(18)
+        height: implicitHeight
+
+        Column {
+          id: requirementColumn
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(9)
+          spacing: Style.space(6)
+
+          PlainText {
+            text: root.phrases ? root.phrases.t("start.requirements") : ""
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+          Flow {
+            width: parent.width
+            spacing: Style.space(4)
+            Repeater {
+              model: root.currentRecipe ? root.currentRecipe.requirements : []
+              delegate: Rectangle {
+                id: requirementBadge
+                required property string modelData
+                readonly property var info: root.toolInfo(modelData)
+                implicitWidth: requirementText.implicitWidth + Style.space(14)
+                implicitHeight: requirementText.implicitHeight + Style.space(8)
+                width: implicitWidth
+                height: implicitHeight
+                radius: Style.cornerRadius
+                color: info.ready === true
+                       ? Qt.alpha(Commons.Color.accent, 0.12)
+                       : Qt.alpha(Commons.Color.urgent, 0.12)
+
+                PlainText {
+                  id: requirementText
+                  anchors.centerIn: parent
+                  text: root.toolStatusText(requirementBadge.modelData)
+                  color: requirementBadge.info.ready === true ? Commons.Color.accent : Commons.Color.urgent
+                  font.pixelSize: Style.font.caption
+                }
+              }
+            }
+          }
+          PlainText {
+            visible: root.missingRequirements() !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.missingRequirements()
+            color: Commons.Color.urgent
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.missingRequirements() !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("start.prerequisiteHelp") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
         }
       }
 
@@ -233,21 +306,59 @@ Item {
           font.pixelSize: Style.font.caption
           color: Qt.darker(Commons.Color.popups.text, 1.35)
         }
-        Dropdown {
-          id: recipeDrop
+        Rectangle {
           visible: root.host && root.host.createInfoReady
           width: parent.width
-          showLabel: false
-          rowHeight: Style.space(32)
-          popupRowHeight: Style.space(32)
-          options: root.recipeOptions()
-          onChanged: function(value) { root.kind = value }
+          radius: Style.cornerRadius
+          color: "transparent"
+          border.width: 1
+          border.color: Qt.alpha(Commons.Color.popups.text, 0.16)
+          implicitHeight: recipeColumn.implicitHeight + Style.space(8)
+          height: implicitHeight
 
-          Binding {
-            target: recipeDrop
-            property: "value"
-            value: root.kind
-            when: !recipeDrop.popupOpen
+          Column {
+            id: recipeColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(4)
+            spacing: Style.space(2)
+
+            Repeater {
+              model: root.recipeOptions()
+              delegate: Rectangle {
+                id: recipeRow
+                required property var modelData
+                readonly property bool chosen: root.kind === modelData.value
+                visible: root.recipeShown(modelData)
+                width: parent.width
+                height: Style.space(36)
+                radius: Style.cornerRadius
+                color: chosen ? Commons.Color.accent
+                              : (recipeHit.containsMouse ? Qt.alpha(Commons.Color.popups.text, 0.06) : "transparent")
+
+                PlainText {
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: recipeRow.modelData.label
+                  elide: Text.ElideRight
+                  font.pixelSize: Style.font.body
+                  font.bold: recipeRow.chosen
+                  color: recipeRow.chosen ? root.ink : Commons.Color.popups.text
+                }
+
+                MouseArea {
+                  id: recipeHit
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.kind = recipeRow.modelData.value
+                }
+              }
+            }
           }
         }
       }
@@ -298,61 +409,6 @@ Item {
             fontSize: Style.font.caption
             onClicked: root.host.openDatabaseService("postgresql")
           }
-        }
-      }
-
-      Column {
-        visible: root.host && root.host.createInfoReady && root.currentRecipe !== null
-        width: parent.width
-        spacing: Style.space(5)
-        PlainText {
-          text: root.phrases ? root.phrases.t("start.requirements") : ""
-          font.pixelSize: Style.font.caption
-          color: Qt.darker(Commons.Color.popups.text, 1.35)
-        }
-        Flow {
-          width: parent.width
-          spacing: Style.space(4)
-          Repeater {
-            model: root.currentRecipe ? root.currentRecipe.requirements : []
-            delegate: Rectangle {
-              id: requirementBadge
-              required property string modelData
-              readonly property var info: root.toolInfo(modelData)
-              implicitWidth: requirementText.implicitWidth + Style.space(14)
-              implicitHeight: requirementText.implicitHeight + Style.space(8)
-              width: implicitWidth
-              height: implicitHeight
-              radius: Style.cornerRadius
-              color: info.ready === true
-                     ? Qt.alpha(Commons.Color.accent, 0.12)
-                     : Qt.alpha(Commons.Color.urgent, 0.12)
-
-              PlainText {
-                id: requirementText
-                anchors.centerIn: parent
-                text: root.toolStatusText(requirementBadge.modelData)
-                color: requirementBadge.info.ready === true ? Commons.Color.accent : Commons.Color.urgent
-                font.pixelSize: Style.font.caption
-              }
-            }
-          }
-        }
-        PlainText {
-          visible: root.missingRequirements() !== ""
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.missingRequirements()
-          color: Commons.Color.urgent
-          font.pixelSize: Style.font.caption
-        }
-        PlainText {
-          visible: root.missingRequirements() !== ""
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.phrases ? root.phrases.t("start.prerequisiteHelp") : ""
-          color: Qt.darker(Commons.Color.popups.text, 1.35)
-          font.pixelSize: Style.font.caption
         }
       }
 

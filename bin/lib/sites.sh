@@ -792,6 +792,9 @@ cmd_sites() {
       tool_lines=""
       while IFS='|' read -r tool _ _ _; do
         token_ok "$tool" || continue
+        case "$tool" in
+          vue|react) continue ;;
+        esac
         pin=""
         if [[ -n "${SITE_PINS[$tool]+x}" ]]; then
           pin=${SITE_PINS[$tool]}
@@ -924,14 +927,14 @@ cmd_isolate() {
   [[ $# -eq 3 ]] || die "usage: yard isolate <project> <tool> <version>"
   local name="$1" tool="$2" version="$3" dir mise
   name_ok "$name" || die "unknown project"
-  known_tool "$tool" || die "unknown tool"
+  mise_tool "$tool" || die "unknown tool"
   version_ok "$version" || die "invalid version"
   explain_site "$name"
   dir=$(site_dir "$name" || true)
   [[ -n "$dir" ]] || die "unknown project"
   mise=$(mise_bin)
   [[ -n "$mise" ]] || die "mise is not installed"
-  run_mise "$mise" --cd "$dir" --yes --quiet use --path "$dir" --pin "${tool}@${version}"
+  run_mise "$mise" --cd "$dir" --yes --quiet use --path "$dir" --pin "$(mise_id "$tool")@${version}"
   if [[ "$tool" == "node" ]]; then
     printf '%s\n' "$version" > "$dir/.nvmrc"
   fi
@@ -947,13 +950,13 @@ cmd_unisolate() {
   [[ $# -eq 2 ]] || die "usage: yard unisolate <project> <tool>"
   local name="$1" tool="$2" dir mise
   name_ok "$name" || die "unknown project"
-  known_tool "$tool" || die "unknown tool"
+  mise_tool "$tool" || die "unknown tool"
   explain_site "$name"
   dir=$(site_dir "$name" || true)
   [[ -n "$dir" ]] || die "unknown project"
   mise=$(mise_bin)
   [[ -n "$mise" ]] || die "mise is not installed"
-  run_mise "$mise" --cd "$dir" --yes --quiet unuse --path "$dir" --no-prune "$tool"
+  run_mise "$mise" --cd "$dir" --yes --quiet unuse --path "$dir" --no-prune "$(mise_id "$tool")"
   if [[ "$tool" == "php" ]]; then
     restart_site_php "$name" "$dir"
   fi

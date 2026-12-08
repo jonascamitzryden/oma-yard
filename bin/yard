@@ -84,10 +84,10 @@ retype_error() {
 
 catalog_rows() {
   printf '%s\n' \
-    'php|PHP|Laravel|php' \
-    'node|Node.js|Laravel frontend|node' \
-    'go|Go|Laravel for Go|go' \
-    'rust|Rust|Laravel for Rust|rustc' \
+    'php|PHP|PHP|php' \
+    'node|Node.js|Node.js|node' \
+    'go|Go|Go|go' \
+    'rust|Rust|Rust|rustc' \
     'python|Python|Python|python3' \
     'ruby|Ruby|Ruby|ruby' \
     'java|Java|Java|java' \
@@ -97,7 +97,9 @@ catalog_rows() {
     'zig|Zig|Zig|zig' \
     'dotnet|.NET|.NET|dotnet' \
     'clojure|Clojure|Clojure|clojure' \
-    'scala|Scala|Scala|scala'
+    'scala|Scala|Scala|scala' \
+    'vue|Vue CLI|Vue CLI|vue' \
+    'react|React CLI|React CLI|none'
 }
 
 known_tool() {
@@ -107,6 +109,19 @@ known_tool() {
     [[ "$id" == "$want" ]] && return 0
   done < <(catalog_rows)
   return 1
+}
+
+# Vue CLI and React CLI are npm packages. The Lang id stays short.
+mise_id() {
+  case "$1" in
+    vue) printf '%s\n' 'npm:@vue/cli' ;;
+    react) printf '%s\n' 'npm:create-react-app' ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+mise_tool() {
+  known_tool "$1"
 }
 
 mise_bin() {
@@ -169,6 +184,24 @@ system_version() {
   pick_version "$out"
 }
 
+node_present() {
+  local ls_json="${1-}" found="" system="" mise=""
+  if [[ -z "$ls_json" ]]; then
+    mise=$(mise_bin || true)
+    if [[ -n "$mise" ]]; then
+      ls_json=$("$mise" ls --json 2>/dev/null || true)
+    fi
+  fi
+  [[ -n "$ls_json" ]] || ls_json='{}'
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$ls_json" || ls_json='{}'
+  found=$(jq -r '.node // [] | map(select(.installed == true) | .version // empty) | map(select(length > 0)) | .[0] // empty' <<<"$ls_json" 2>/dev/null || true)
+  if version_ok "$found"; then
+    return 0
+  fi
+  system=$(system_version node || true)
+  [[ -n "$system" ]]
+}
+
 run_mise() {
   local log status err
   log=$(mktemp)
@@ -187,7 +220,7 @@ run_mise() {
 
 cmd_status() {
   [[ $# -eq 0 ]] || die "status takes no arguments"
-  local mise="" ls_json="{}" row id label role bin_name version
+  local mise="" ls_json="{}" row id label role bin_name version mise_name=""
   local active_mise="" system="" active="" source="" installed_json="" obj=""
   local -a objects=() versions=()
   mise=$(mise_bin)
@@ -204,7 +237,8 @@ cmd_status() {
     label_ok "$label" || label="$id"
     label_ok "$role" || role=""
 
-    active_mise=$(jq -r --arg tool "$id" '
+    mise_name=$(mise_id "$id")
+    active_mise=$(jq -r --arg tool "$mise_name" '
       .[$tool] // []
       | map(select(.installed == true and .active == true))
       | .[0].version // empty
@@ -215,7 +249,7 @@ cmd_status() {
     while IFS= read -r version; do
       version_ok "$version" || continue
       versions+=("$version")
-    done < <(jq -r --arg tool "$id" '
+    done < <(jq -r --arg tool "$mise_name" '
       .[$tool] // [] | .[] | select(.installed == true) | .version // empty
     ' <<<"$ls_json" | sort -Vu)
 

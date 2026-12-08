@@ -564,7 +564,7 @@ active_tool_version() {
   [[ -n "$mise" ]] || return 1
   ls_json=$("$mise" ls --json 2>/dev/null || true)
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$ls_json" || return 1
-  version=$(jq -r --arg id "$tool" '
+  version=$(jq -r --arg id "$(mise_id "$tool")" '
     .[$id] // [] | map(select(.installed == true and .active == true)) | .[0].version // empty
   ' <<<"$ls_json" 2>/dev/null || true)
   version_ok "$version" || return 1

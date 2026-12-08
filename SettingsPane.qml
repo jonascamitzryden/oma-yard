@@ -27,6 +27,21 @@ Item {
   property var updateResult: null
 
   readonly property var phrases: host && host.phrases ? host.phrases : null
+
+  function sectionShown(key) {
+    var q = host && host.query ? String(host.query).trim().toLowerCase() : ""
+    if (q === "") return true
+    if (!phrases) return false
+    var title = phrases.t(key)
+    if (!title || title === key) return false
+    return title.toLowerCase().indexOf(q) >= 0
+  }
+
+  function anySectionShown() {
+    return sectionShown("settings.updatesTitle")
+        || sectionShown("settings.projectsTitle")
+        || sectionShown("settings.frontTitle")
+  }
   readonly property bool frontInstalled: frontStatus
       && (frontStatus.nginxConfig || frontStatus.nginx || frontStatus.dnsmasq || frontStatus.route || frontStatus.helper)
   readonly property bool frontReady: frontStatus
@@ -284,24 +299,25 @@ Item {
       width: parent.width
       spacing: Style.space(10)
 
-      Column {
+      PlainText {
         width: parent.width
-        spacing: Style.space(2)
-        PlainText {
-          text: root.phrases ? root.phrases.t("settings.title") : ""
-          font.pixelSize: Style.font.subtitle
-          font.bold: true
-        }
-        PlainText {
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.phrases ? root.phrases.t("settings.intro") : ""
-          color: Qt.darker(Commons.Color.popups.text, 1.25)
-          font.pixelSize: Style.font.bodySmall
-        }
+        wrapMode: Text.WordWrap
+        text: root.phrases ? root.phrases.t("settings.intro") : ""
+        color: Qt.darker(Commons.Color.popups.text, 1.25)
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      PlainText {
+        visible: root.host && root.host.query && String(root.host.query).trim() !== "" && !root.anySectionShown()
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: root.phrases ? root.phrases.t("nav.none") : ""
+        color: Qt.darker(Commons.Color.popups.text, 1.35)
+        font.pixelSize: Style.font.bodySmall
       }
 
       Rectangle {
+        visible: root.sectionShown("settings.updatesTitle")
         width: parent.width
         radius: Style.cornerRadius
         color: Qt.alpha(Commons.Color.popups.text, 0.045)
@@ -321,13 +337,25 @@ Item {
             font.pixelSize: Style.font.body
             font.bold: true
           }
-          CheckBox {
-            text: root.phrases ? root.phrases.t("settings.autoUpdateChecks") : ""
-            checked: root.preferences.updates && root.preferences.updates.automatic === true
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
-            onClicked: root.setUpdatePreference("automatic", checked)
+          Item {
+            width: parent.width
+            implicitHeight: autoTitle.implicitHeight
+
+            PlainText {
+              id: autoTitle
+              width: parent.width - autoBox.implicitWidth - Style.space(12)
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("settings.autoUpdateChecks") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            CheckBox {
+              id: autoBox
+              anchors.right: parent.right
+              anchors.top: parent.top
+              checked: root.preferences.updates && root.preferences.updates.automatic === true
+              enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
+              onClicked: root.setUpdatePreference("automatic", checked)
+            }
           }
           PlainText {
             width: parent.width
@@ -337,13 +365,25 @@ Item {
             font.pixelSize: Style.font.caption
           }
 
-          CheckBox {
-            text: root.phrases ? root.phrases.t("settings.checkYard") : ""
-            checked: root.preferences.updates && root.preferences.updates.yard === true
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
-            onClicked: root.setUpdatePreference("yard", checked)
+          Item {
+            width: parent.width
+            implicitHeight: yardTitle.implicitHeight
+
+            PlainText {
+              id: yardTitle
+              width: parent.width - yardBox.implicitWidth - Style.space(12)
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("settings.checkYard") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            CheckBox {
+              id: yardBox
+              anchors.right: parent.right
+              anchors.top: parent.top
+              checked: root.preferences.updates && root.preferences.updates.yard === true
+              enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
+              onClicked: root.setUpdatePreference("yard", checked)
+            }
           }
           PlainText {
             width: parent.width
@@ -364,13 +404,25 @@ Item {
             font.pixelSize: Style.font.caption
           }
 
-          CheckBox {
-            text: root.phrases ? root.phrases.t("settings.checkRuntimes") : ""
-            checked: root.preferences.updates && root.preferences.updates.runtimes === true
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
-            onClicked: root.setUpdatePreference("runtimes", checked)
+          Item {
+            width: parent.width
+            implicitHeight: runtimeTitle.implicitHeight
+
+            PlainText {
+              id: runtimeTitle
+              width: parent.width - runtimeBox.implicitWidth - Style.space(12)
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("settings.checkRuntimes") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            CheckBox {
+              id: runtimeBox
+              anchors.right: parent.right
+              anchors.top: parent.top
+              checked: root.preferences.updates && root.preferences.updates.runtimes === true
+              enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
+              onClicked: root.setUpdatePreference("runtimes", checked)
+            }
           }
           Repeater {
             model: root.preferences.updates && root.preferences.updates.runtimes === true
@@ -399,13 +451,25 @@ Item {
             }
           }
 
-          CheckBox {
-            text: root.phrases ? root.phrases.t("settings.checkMailpit") : ""
-            checked: root.preferences.updates && root.preferences.updates.mailpit === true
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
-            onClicked: root.setUpdatePreference("mailpit", checked)
+          Item {
+            width: parent.width
+            implicitHeight: mailTitle.implicitHeight
+
+            PlainText {
+              id: mailTitle
+              width: parent.width - mailBox.implicitWidth - Style.space(12)
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("settings.checkMailpit") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            CheckBox {
+              id: mailBox
+              anchors.right: parent.right
+              anchors.top: parent.top
+              checked: root.preferences.updates && root.preferences.updates.mailpit === true
+              enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
+              onClicked: root.setUpdatePreference("mailpit", checked)
+            }
           }
           PlainText {
             width: parent.width
@@ -433,7 +497,8 @@ Item {
             color: Qt.darker(Commons.Color.popups.text, 1.3)
             font.pixelSize: Style.font.caption
           }
-          Row {
+          Flow {
+            width: parent.width
             spacing: Style.space(6)
             Button {
               text: root.phrases ? root.phrases.t("settings.checkNow") : ""
@@ -445,7 +510,6 @@ Item {
               onClicked: root.checkUpdatesNow()
             }
             PlainText {
-              anchors.verticalCenter: parent.verticalCenter
               visible: root.updatesBusy
               text: root.phrases ? root.phrases.t("settings.checkingUpdates") : ""
               font.pixelSize: Style.font.caption
@@ -470,6 +534,7 @@ Item {
       }
 
       Rectangle {
+        visible: root.sectionShown("settings.projectsTitle")
         width: parent.width
         radius: Style.cornerRadius
         color: Qt.alpha(Commons.Color.popups.text, 0.045)
@@ -499,47 +564,48 @@ Item {
 
           Repeater {
             model: root.preferences.projectRoots || []
-            delegate: Row {
+            delegate: Column {
               required property string modelData
               width: rootsColumn.width
               spacing: Style.space(4)
 
               PlainText {
-                width: Math.max(Style.space(150), parent.width - defaultButton.implicitWidth - removeButton.implicitWidth - Style.space(12))
-                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
                 text: modelData === root.preferences.defaultProjectRoot
                       ? modelData + " · " + (root.phrases ? root.phrases.t("settings.default") : "")
                       : modelData
                 elide: Text.ElideMiddle
                 font.pixelSize: Style.font.bodySmall
               }
-              Button {
-                id: defaultButton
-                visible: modelData !== root.preferences.defaultProjectRoot
-                text: root.phrases ? root.phrases.t("settings.makeDefault") : ""
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: !root.preferencesBusy && !root.frontBusy && root.host && !root.host.busy
-                onClicked: root.setDefault(modelData)
-              }
-              Button {
-                id: removeButton
-                visible: root.preferences.projectRoots.length > 1
-                text: root.phrases ? root.phrases.t("settings.removeFolder") : ""
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: !root.preferencesBusy && !root.frontBusy && root.host && !root.host.busy
-                onClicked: root.removeRoot(modelData)
+              Flow {
+                width: parent.width
+                spacing: Style.space(4)
+                Button {
+                  visible: modelData !== root.preferences.defaultProjectRoot
+                  text: root.phrases ? root.phrases.t("settings.makeDefault") : ""
+                  bordered: false
+                  fontSize: Style.font.caption
+                  enabled: !root.preferencesBusy && !root.frontBusy && root.host && !root.host.busy
+                  onClicked: root.setDefault(modelData)
+                }
+                Button {
+                  visible: root.preferences.projectRoots.length > 1
+                  text: root.phrases ? root.phrases.t("settings.removeFolder") : ""
+                  bordered: false
+                  fontSize: Style.font.caption
+                  enabled: !root.preferencesBusy && !root.frontBusy && root.host && !root.host.busy
+                  onClicked: root.removeRoot(modelData)
+                }
               }
             }
           }
 
-          Row {
+          Column {
             width: parent.width
             spacing: Style.space(4)
             TextField {
               id: rootField
-              width: Math.max(Style.space(180), parent.width - browseButton.implicitWidth - addButton.implicitWidth - parent.spacing * 2)
+              width: parent.width
               placeholderText: root.phrases ? root.phrases.t("settings.folderPath") : ""
               text: root.addPath
               onTextEdited: root.addPath = text
@@ -547,22 +613,24 @@ Item {
               font.pixelSize: Style.font.bodySmall
               enabled: !root.preferencesBusy && !root.frontBusy && root.host && !root.host.busy
             }
-            Button {
-              id: browseButton
-              text: root.phrases ? root.phrases.t("settings.browse") : ""
-              bordered: false
-              fontSize: Style.font.caption
-              enabled: !root.preferencesBusy && !root.frontBusy
-              onClicked: root.browseRoot()
-            }
-            Button {
-              id: addButton
-              text: root.phrases ? root.phrases.t("settings.addFolder") : ""
-              bordered: false
-              fontSize: Style.font.caption
-              enabled: !root.preferencesBusy && !root.frontBusy && root.host && !root.host.busy
-                       && root.addPath !== ""
-              onClicked: root.addRoot()
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Button {
+                text: root.phrases ? root.phrases.t("settings.browse") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: !root.preferencesBusy && !root.frontBusy
+                onClicked: root.browseRoot()
+              }
+              Button {
+                text: root.phrases ? root.phrases.t("settings.addFolder") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: !root.preferencesBusy && !root.frontBusy && root.host && !root.host.busy
+                         && root.addPath !== ""
+                onClicked: root.addRoot()
+              }
             }
           }
 
@@ -578,6 +646,7 @@ Item {
       }
 
       Rectangle {
+        visible: root.sectionShown("settings.frontTitle")
         width: parent.width
         radius: Style.cornerRadius
         color: Qt.alpha(Commons.Color.popups.text, 0.045)
@@ -612,7 +681,8 @@ Item {
             color: Qt.darker(Commons.Color.popups.text, 1.25)
             font.pixelSize: Style.font.caption
           }
-          Row {
+          Flow {
+            width: parent.width
             spacing: Style.space(4)
             Button {
               text: root.phrases ? root.phrases.t("settings.installFront") : ""

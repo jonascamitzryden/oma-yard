@@ -20,7 +20,8 @@ Item {
     return host.siteNamed(host.selectedSite)
   }
   property string listLang: "all"
-  readonly property bool inList: current !== null && matchesLang(current)
+  readonly property bool stacked: width > 0 && width < 640
+  readonly property bool inList: current !== null && matchesLang(current) && matchesQuery(current)
   readonly property bool currentVisible: inList && current.hidden !== true && current.missing !== true
   readonly property int listedCount: favoriteSites.length + otherSites.length + hiddenSites.length
   readonly property bool needsSetup: inList && siteNeedsSetup(current)
@@ -41,6 +42,22 @@ Item {
     return siteLang(site) === listLang
   }
 
+  function matchesQuery(site) {
+    var q = host && host.query ? String(host.query).trim().toLowerCase() : ""
+    if (q === "") return true
+    var name = site && site.name ? String(site.name) : ""
+    return name.toLowerCase().indexOf(q) >= 0
+  }
+
+  function listSubtitle(site) {
+    var address = addressText(site)
+    if (address !== "") return address
+    if (siteNeedsSetup(site) && phrases) {
+      return siteRunning(site) ? phrases.t("apps.setupRunning") : phrases.t("apps.setup")
+    }
+    return pathLine(site)
+  }
+
   function addressText(site) {
     if (!site || !root.phrases) return ""
     if (site.hasFront === true) return root.phrases.t("apps.url").arg(site.name)
@@ -56,7 +73,7 @@ Item {
     var sites = host && host.sites ? host.sites : []
     for (var i = 0; i < sites.length; i++) {
       if (sites[i].hidden === true) continue
-      if (!matchesLang(sites[i])) continue
+      if (!matchesLang(sites[i]) || !matchesQuery(sites[i])) continue
       if (sites[i].favorite === wantFavorite) out.push(sites[i])
     }
     return out
@@ -66,7 +83,7 @@ Item {
     var out = []
     var sites = host && host.sites ? host.sites : []
     for (var i = 0; i < sites.length; i++) {
-      if (sites[i].hidden === true && matchesLang(sites[i])) out.push(sites[i])
+      if (sites[i].hidden === true && matchesLang(sites[i]) && matchesQuery(sites[i])) out.push(sites[i])
     }
     return out
   }
@@ -302,8 +319,8 @@ Item {
 
   Item {
     id: listPane
-    width: Math.round(root.width * 0.4)
-    height: parent.height
+    width: root.stacked ? parent.width : Math.min(260, Math.round(parent.width * 0.42))
+    height: root.stacked ? Math.round(parent.height * 0.5) : parent.height
 
     Flickable {
       id: listFlick
@@ -322,36 +339,38 @@ Item {
         width: listFlick.width
         spacing: Style.space(4)
 
-        Dropdown {
+        Flow {
           id: listFilter
           width: parent.width
-          showLabel: false
-          rowHeight: Style.space(32)
-          popupRowHeight: Style.space(32)
-          options: {
-            var all = root.phrases ? root.phrases.t("apps.title") : ""
-            if (!all || all === "apps.title") all = "All applications"
-            var out = [{ value: "all", label: all }]
-            var order = ["php", "node", "go", "rust"]
-            for (var i = 0; i < order.length; i++) {
-              var id = order[i]
-              var key = "lang." + id
-              var label = root.phrases ? root.phrases.t(key) : ""
-              if (!label || label === key) label = id
-              out.push({ value: id, label: label })
-            }
-            return out
-          }
-          onChanged: function(value) {
-            if (value === "all" || value === "php" || value === "node" || value === "go" || value === "rust")
-              root.listLang = value
-          }
+          spacing: Style.space(4)
 
-          Binding {
-            target: listFilter
-            property: "value"
-            value: root.listLang
-            when: !listFilter.popupOpen
+          Repeater {
+            model: {
+              var all = root.phrases ? root.phrases.t("apps.all") : ""
+              if (!all || all === "apps.all") all = "All"
+              var out = [{ value: "all", label: all }]
+              var order = ["php", "node", "go", "rust"]
+              for (var i = 0; i < order.length; i++) {
+                var id = order[i]
+                var key = "lang." + id
+                var label = root.phrases ? root.phrases.t(key) : ""
+                if (!label || label === key) label = id
+                out.push({ value: id, label: label })
+              }
+              return out
+            }
+            delegate: Button {
+              required property var modelData
+              text: modelData.label
+              bordered: false
+              selected: root.listLang === modelData.value
+              fontSize: Style.font.bodySmall
+              onClicked: {
+                var value = modelData.value
+                if (value === "all" || value === "php" || value === "node" || value === "go" || value === "rust")
+                  root.listLang = value
+              }
+            }
           }
         }
 
@@ -406,7 +425,7 @@ Item {
             onAccepted: root.submitAdd()
           }
 
-          Row {
+          Flow {
             width: parent.width
             spacing: Style.space(8)
 
@@ -448,6 +467,17 @@ Item {
 
         PlainText {
           visible: root.host && root.host.sites.length > 0 && root.listedCount === 0
+                   && root.host.query && String(root.host.query).trim() !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("nav.none") : ""
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        PlainText {
+          visible: root.host && root.host.sites.length > 0 && root.listedCount === 0
+                   && !(root.host.query && String(root.host.query).trim() !== "")
           width: parent.width
           wrapMode: Text.WordWrap
           text: {
@@ -485,17 +515,21 @@ Item {
 
   Rectangle {
     id: split
-    anchors.left: listPane.right
-    width: 1
-    height: parent.height
+    anchors.left: root.stacked ? parent.left : listPane.right
+    anchors.top: root.stacked ? listPane.bottom : parent.top
+    width: root.stacked ? parent.width : 1
+    height: root.stacked ? 1 : parent.height
     color: Qt.alpha(Commons.Color.popups.text, 0.12)
   }
 
   Item {
-    anchors.left: split.right
-    anchors.leftMargin: Style.space(16)
+    id: detailPane
+    anchors.top: root.stacked ? split.bottom : parent.top
+    anchors.topMargin: root.stacked ? Style.space(12) : 0
+    anchors.left: root.stacked ? parent.left : split.right
+    anchors.leftMargin: root.stacked ? 0 : Style.space(16)
     anchors.right: parent.right
-    height: parent.height
+    anchors.bottom: parent.bottom
 
     Flickable {
       id: detailFlick
@@ -554,9 +588,10 @@ Item {
           font.pixelSize: Style.font.caption
         }
 
-        Row {
+        Flow {
           id: addressRow
           visible: root.currentVisible && root.addressText(root.current) !== ""
+          width: parent.width
           spacing: Style.space(8)
 
           Button {
@@ -1129,7 +1164,7 @@ Item {
       }
       PlainText {
         width: parent.width
-        text: pane.pathLine(row.modelData)
+        text: pane.listSubtitle(row.modelData)
         elide: Text.ElideMiddle
         font.pixelSize: Style.font.caption
         color: Qt.darker(Commons.Color.popups.text, 1.35)

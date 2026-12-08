@@ -14,6 +14,7 @@ Item {
   property bool removeOpen: false
   property string addService: "mysql"
 
+  readonly property bool stacked: width > 0 && width < 640
   readonly property var phrases: host && host.phrases ? host.phrases : null
   readonly property var groupOrder: ["mail", "database", "cache", "search"]
   readonly property var addCatalog: ["mysql", "mariadb", "postgresql", "redis", "valkey", "mongodb", "meilisearch", "typesense", "minio", "mailpit"]
@@ -26,11 +27,26 @@ Item {
     return null
   }
 
+  function matchesQuery(item) {
+    var q = host && host.query ? String(host.query).trim().toLowerCase() : ""
+    if (q === "") return true
+    return serviceLabel(item && item.id ? item.id : "").toLowerCase().indexOf(q) >= 0
+  }
+
+  function shownServiceCount() {
+    var list = host && host.services ? host.services : []
+    var count = 0
+    for (var i = 0; i < list.length; i++) {
+      if (matchesQuery(list[i])) count++
+    }
+    return count
+  }
+
   function servicesIn(group) {
     var out = []
     var list = host && host.services ? host.services : []
     for (var i = 0; i < list.length; i++) {
-      if (list[i].group === group) out.push(list[i])
+      if (list[i].group === group && matchesQuery(list[i])) out.push(list[i])
     }
     return out
   }
@@ -130,8 +146,8 @@ Item {
 
   Item {
     id: listPane
-    width: Math.round(root.width * 0.4)
-    height: parent.height
+    width: root.stacked ? parent.width : Math.min(260, Math.round(parent.width * 0.42))
+    height: root.stacked ? Math.round(parent.height * 0.5) : parent.height
 
     Flickable {
       id: listFlick
@@ -242,6 +258,16 @@ Item {
         }
 
         PlainText {
+          visible: root.host && root.host.servicesReady && root.host.services && root.host.services.length > 0
+                   && root.shownServiceCount() === 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("nav.none") : ""
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        PlainText {
           visible: root.host && root.host.servicesReady && (!root.host.services || root.host.services.length === 0)
           width: parent.width
           wrapMode: Text.WordWrap
@@ -315,17 +341,21 @@ Item {
 
   Rectangle {
     id: split
-    anchors.left: listPane.right
-    width: 1
-    height: parent.height
+    anchors.left: root.stacked ? parent.left : listPane.right
+    anchors.top: root.stacked ? listPane.bottom : parent.top
+    width: root.stacked ? parent.width : 1
+    height: root.stacked ? 1 : parent.height
     color: Qt.alpha(Commons.Color.popups.text, 0.12)
   }
 
   Item {
-    anchors.left: split.right
-    anchors.leftMargin: Style.space(16)
+    id: detailPane
+    anchors.top: root.stacked ? split.bottom : parent.top
+    anchors.topMargin: root.stacked ? Style.space(12) : 0
+    anchors.left: root.stacked ? parent.left : split.right
+    anchors.leftMargin: root.stacked ? 0 : Style.space(16)
     anchors.right: parent.right
-    height: parent.height
+    anchors.bottom: parent.bottom
 
     Flickable {
       id: detailFlick

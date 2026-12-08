@@ -15,8 +15,9 @@ Item {
   property bool versionOpen: false
   property string addLang: "elixir"
 
+  readonly property bool stacked: width > 0 && width < 640
   readonly property var phrases: host && host.phrases ? host.phrases : null
-  readonly property var addCatalog: ["elixir", "bun", "deno", "zig", "clojure", "scala"]
+  readonly property var addCatalog: ["elixir", "bun", "deno", "zig", "clojure", "scala", "vue", "react"]
   readonly property var current: {
     if (!host || host.selectedSite === "") return null
     var site = host.siteNamed(host.selectedSite)
@@ -25,12 +26,6 @@ Item {
   }
   readonly property var chosen: language(langId)
   readonly property var addOptions: missingLanguages()
-  readonly property string shownVersion: {
-    var pin = siteTool(langId)
-    if (pin && pin.version !== "") return pin.version
-    return chosen && chosen.active ? chosen.active : ""
-  }
-  readonly property bool shownInstalled: versionInstalled(chosen, shownVersion)
   readonly property bool canAddVersion: canInstallVersion(langId)
 
   function language(id) {
@@ -47,6 +42,24 @@ Item {
       if (current.tools[i].id === id) return current.tools[i]
     }
     return null
+  }
+
+  function matchesQuery(lang) {
+    var q = host && host.query ? String(host.query).trim().toLowerCase() : ""
+    if (q === "") return true
+    if (!lang) return false
+    var label = langLabel(lang.id)
+    if (label === "" && lang.label) label = String(lang.label)
+    return label.toLowerCase().indexOf(q) >= 0
+  }
+
+  function shownLanguageCount() {
+    var list = host && host.languages ? host.languages : []
+    var count = 0
+    for (var i = 0; i < list.length; i++) {
+      if (matchesQuery(list[i])) count++
+    }
+    return count
   }
 
   function langLabel(id) {
@@ -80,19 +93,11 @@ Item {
     return out
   }
 
-  function versionInstalled(lang, version) {
-    if (!lang || !version || !lang.installed) return false
-    for (var i = 0; i < lang.installed.length; i++) {
-      if (lang.installed[i] === version) return true
-    }
-    return false
-  }
-
   function canInstallVersion(id) {
     return id === "php" || id === "node" || id === "go" || id === "python"
         || id === "ruby" || id === "java" || id === "elixir" || id === "bun"
         || id === "deno" || id === "zig" || id === "clojure" || id === "scala"
-        || id === "dotnet"
+        || id === "dotnet" || id === "vue" || id === "react"
   }
 
   function chooseLang(id) {
@@ -156,8 +161,8 @@ Item {
 
   Item {
     id: listPane
-    width: Math.round(root.width * 0.4)
-    height: parent.height
+    width: root.stacked ? parent.width : Math.min(260, Math.round(parent.width * 0.42))
+    height: root.stacked ? Math.round(parent.height * 0.5) : parent.height
 
     Flickable {
       id: listFlick
@@ -178,7 +183,21 @@ Item {
 
         Repeater {
           model: root.host ? root.host.languages : []
-          delegate: LangRow { pane: root; rowWidth: listColumn.width }
+          delegate: LangRow {
+            pane: root
+            rowWidth: listColumn.width
+            visible: root.matchesQuery(modelData)
+          }
+        }
+
+        PlainText {
+          visible: root.host && root.host.languages && root.host.languages.length > 0
+                   && root.shownLanguageCount() === 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("nav.none") : ""
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+          font.pixelSize: Style.font.bodySmall
         }
 
         PlainText {
@@ -230,6 +249,22 @@ Item {
             color: Qt.darker(Commons.Color.popups.text, 1.35)
             font.pixelSize: Style.font.caption
           }
+          PlainText {
+            visible: root.addLang === "vue"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("lang.vueNote") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.addLang === "react"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("lang.reactNote") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
 
           Button {
             text: root.phrases ? root.phrases.t("lang.addButton") : ""
@@ -246,17 +281,21 @@ Item {
 
   Rectangle {
     id: split
-    anchors.left: listPane.right
-    width: 1
-    height: parent.height
+    anchors.left: root.stacked ? parent.left : listPane.right
+    anchors.top: root.stacked ? listPane.bottom : parent.top
+    width: root.stacked ? parent.width : 1
+    height: root.stacked ? 1 : parent.height
     color: Qt.alpha(Commons.Color.popups.text, 0.12)
   }
 
   Item {
-    anchors.left: split.right
-    anchors.leftMargin: Style.space(16)
+    id: detailPane
+    anchors.top: root.stacked ? split.bottom : parent.top
+    anchors.topMargin: root.stacked ? Style.space(12) : 0
+    anchors.left: root.stacked ? parent.left : split.right
+    anchors.leftMargin: root.stacked ? 0 : Style.space(16)
     anchors.right: parent.right
-    height: parent.height
+    anchors.bottom: parent.bottom
 
     Flickable {
       id: detailFlick
@@ -339,13 +378,31 @@ Item {
           font.pixelSize: Style.font.caption
           color: Qt.darker(Commons.Color.popups.text, 1.35)
         }
+        PlainText {
+          visible: root.langId === "rust" && root.current && root.current.rustWants !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.current && root.phrases ? root.phrases.t("card.rustWants").arg(root.current.rustWants) : ""
+          font.pixelSize: Style.font.caption
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+        }
+        PlainText {
+          visible: root.langId === "php" && root.current !== null
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("card.pickPhp") : ""
+          font.pixelSize: Style.font.caption
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+        }
 
         LanguageRow {
           visible: root.chosen !== null
           width: parent.width
-          compact: true
-          showTitle: true
+          compact: false
+          showTitle: false
+          showRole: false
           showRule: false
+          showInstaller: false
           host: root.host
           strings: root.host ? root.host.phrases : null
           toolId: root.langId
@@ -371,43 +428,6 @@ Item {
           installed: root.chosen ? root.chosen.installed : []
         }
 
-        PlainText {
-          visible: root.chosen !== null && root.shownVersion !== "" && !root.current
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.phrases ? root.phrases.t("card.versionGlobal") : ""
-          font.pixelSize: Style.font.caption
-          color: Qt.darker(Commons.Color.popups.text, 1.35)
-        }
-        PlainText {
-          visible: root.chosen !== null && root.current !== null && root.siteTool(root.langId) && root.siteTool(root.langId).from === "project"
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.current && root.phrases ? root.phrases.t("card.versionUsed").arg(root.current.name) : ""
-          font.pixelSize: Style.font.caption
-          color: Qt.darker(Commons.Color.popups.text, 1.35)
-        }
-
-        Row {
-          visible: root.shownInstalled
-          spacing: Style.space(2)
-
-          Button {
-            text: root.phrases ? root.phrases.t("card.remove") : ""
-            bordered: false
-            fontSize: Style.font.bodySmall
-            enabled: root.host && !root.host.busy
-            onClicked: root.host.startRemove(root.langId, root.shownVersion)
-          }
-          Button {
-            text: root.phrases ? root.phrases.t("card.update") : ""
-            bordered: false
-            fontSize: Style.font.bodySmall
-            enabled: root.host && !root.host.busy
-            onClicked: root.host.startUpdate(root.langId, root.shownVersion)
-          }
-        }
-
         Button {
           visible: root.chosen !== null && root.canAddVersion
           text: root.phrases ? root.phrases.t("lang.installVersion") : ""
@@ -426,7 +446,18 @@ Item {
           PlainText {
             width: parent.width
             wrapMode: Text.WordWrap
-            text: root.phrases ? root.phrases.t("card.installHint") : ""
+            text: {
+              if (!root.phrases) return ""
+              return root.current ? root.phrases.t("card.projectHint") : root.phrases.t("card.installHint")
+            }
+            font.pixelSize: Style.font.caption
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+          }
+          PlainText {
+            visible: root.langId === "php"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("card.phpNote") : ""
             font.pixelSize: Style.font.caption
             color: Qt.darker(Commons.Color.popups.text, 1.35)
           }
@@ -538,8 +569,9 @@ Item {
             uploadField.text = root.host.phpini.upload
           }
         }
-        Row {
+        Flow {
           visible: root.langId === "php" && root.host && root.host.phpReady
+          width: parent.width
           spacing: Style.space(6)
           Button {
             text: root.phrases ? root.phrases.t("php.save") : ""
@@ -578,13 +610,29 @@ Item {
     required property var pane
     required property real rowWidth
     width: rowWidth
-    height: Style.space(52)
+    height: Math.max(Style.space(52), names.implicitHeight + Style.space(16))
 
     readonly property bool selected: pane.langId === (modelData ? modelData.id : "")
+    readonly property string versionLine: {
+      if (!modelData) return ""
+      var installed = modelData.installed || []
+      var parts = []
+      var system = modelData.system ? String(modelData.system) : ""
+      var seenSystem = false
+      for (var i = 0; i < installed.length; i++) {
+        if (!installed[i]) continue
+        var version = String(installed[i])
+        parts.push(version)
+        if (system !== "" && version === system) seenSystem = true
+      }
+      if (system !== "" && !seenSystem) parts.push(system + " (system)")
+      if (parts.length > 0) return parts.join(", ")
+      return modelData.active ? String(modelData.active) : ""
+    }
     readonly property string title: {
-      var fromHost = modelData && modelData.label ? modelData.label : ""
-      if (fromHost !== "") return fromHost
-      return pane.langLabel(modelData ? modelData.id : "")
+      var fromPhrase = pane.langLabel(modelData ? modelData.id : "")
+      if (fromPhrase !== "") return fromPhrase
+      return modelData && modelData.label ? modelData.label : ""
     }
 
     Rectangle {
@@ -614,11 +662,13 @@ Item {
     }
 
     Column {
+      id: names
       anchors.left: mark.right
       anchors.leftMargin: Style.space(8)
       anchors.right: parent.right
       anchors.rightMargin: Style.space(8)
-      anchors.verticalCenter: parent.verticalCenter
+      anchors.top: parent.top
+      anchors.topMargin: Style.space(8)
       spacing: Style.space(1)
 
       PlainText {
@@ -630,12 +680,12 @@ Item {
         color: row.selected ? Commons.Color.menu.selectedText : Commons.Color.popups.text
       }
       PlainText {
-        visible: modelData && modelData.active !== ""
+        visible: row.versionLine !== ""
         width: parent.width
-        text: modelData ? modelData.active : ""
-        elide: Text.ElideRight
+        wrapMode: Text.WordWrap
+        text: row.versionLine
         font.pixelSize: Style.font.caption
-        color: Qt.darker(Commons.Color.popups.text, 1.35)
+        color: row.selected ? Commons.Color.menu.selectedText : Qt.darker(Commons.Color.popups.text, 1.35)
       }
     }
 

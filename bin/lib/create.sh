@@ -17,7 +17,9 @@ create_catalog() {
     'go|1|go,node,git,laravel-cli|systems' \
     'rust-native|0|rust|systems' \
     'go-native|0|go|systems' \
-    'typescript|0|node|js'
+    'typescript|0|node|js' \
+    'react-app|0|node|js' \
+    'vue-app|0|node|js'
 }
 
 
@@ -376,7 +378,7 @@ create_dir_ready() {
   case "$kind" in
     rust|rust-native) [[ -f "$dir/Cargo.toml" && ! -L "$dir/Cargo.toml" ]] ;;
     go|go-native) [[ -f "$dir/go.mod" && ! -L "$dir/go.mod" ]] ;;
-    typescript) [[ -f "$dir/package.json" && ! -L "$dir/package.json" ]] ;;
+    typescript|react-app|vue-app) [[ -f "$dir/package.json" && ! -L "$dir/package.json" ]] ;;
     *) [[ -f "$dir/composer.json" && ! -L "$dir/composer.json" ]] || [[ -f "$dir/artisan" && ! -L "$dir/artisan" ]] ;;
   esac
 }
@@ -494,6 +496,30 @@ create_steps() {
     rust-native)
       create_require_native_rust
       create_run_step "$log" "" cargo new "$dir" --bin || return $?
+      cat >"$dir/src/main.rs" <<'EOF' || return 1
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen on 127.0.0.1");
+    println!("{}", listener.local_addr().expect("local address"));
+    for stream in listener.incoming() {
+        let mut stream = match stream {
+            Ok(stream) => stream,
+            Err(_) => continue,
+        };
+        let mut buf = [0_u8; 1024];
+        let _ = stream.read(&mut buf);
+        let body = "Hello from Rust\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+    }
+}
+EOF
       ;;
     go-native)
       create_require_native_go
@@ -522,7 +548,19 @@ EOF
       ;;
     typescript)
       create_require_node
-      create_run_step "$log" "" npm create vite@latest "$dir" -- --template vanilla-ts || return $?
+      create_run_step "$log" "$projects" npm create vite@latest "$name" -- --template vanilla-ts --no-interactive || return $?
+      create_run_step "$log" "$dir" npm install || return $?
+      create_run_step "$log" "$dir" npm run build || return $?
+      ;;
+    react-app)
+      create_require_node
+      create_run_step "$log" "$projects" npm create vite@latest "$name" -- --template react-ts --no-interactive || return $?
+      create_run_step "$log" "$dir" npm install || return $?
+      create_run_step "$log" "$dir" npm run build || return $?
+      ;;
+    vue-app)
+      create_require_node
+      create_run_step "$log" "$projects" npm create vite@latest "$name" -- --template vue-ts --no-interactive || return $?
       create_run_step "$log" "$dir" npm install || return $?
       create_run_step "$log" "$dir" npm run build || return $?
       ;;
@@ -598,7 +636,7 @@ cmd_create() {
       create_require_composer
       create_require_node
       ;;
-    typescript)
+    typescript|react-app|vue-app)
       create_require_node
       ;;
     statamic)

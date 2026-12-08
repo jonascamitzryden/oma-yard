@@ -298,9 +298,9 @@ dev_wait() {
     fi
     # A native program may be a worker with no HTTP listener. Once it has
     # stayed up, report it as running rather than waiting for a port forever.
-    # go run compiles before it listens, so a Go module gets longer than the
-    # few seconds used for a binary that is already built.
-    if [[ "$kind" == "gonative" ]]; then
+    # go run and cargo run compile before they listen, so those get longer
+    # than the few seconds used for a binary that is already built.
+    if [[ "$kind" == "gonative" || "$kind" == "rustnative" ]]; then
       if (( i >= 40 )); then
         return 0
       fi

@@ -34,19 +34,21 @@ Contributors can read [Contributing](CONTRIBUTING.md). Please report security vu
 | Statamic | Yes | Yes | Yes | `http://name.test` (control panel at `/cp`) |
 | Laravel for Go | Yes | Yes | Yes | `http://127.0.0.1:8000` |
 | Laravel for Rust | Yes | Yes | Yes | `http://127.0.0.1:8000` |
-| Vanilla Go | Yes | Yes | Yes | Loopback URL when the program listens |
-| Vanilla Rust | Yes | Yes | Yes | Loopback URL when the program listens |
-| Vanilla TypeScript | Yes | Yes | Yes | Vite URL (`http://127.0.0.1:<port>`) |
+| Go | Yes | Yes | Yes | Loopback URL when the program listens |
+| Rust | Yes | Yes | Yes | Loopback URL when the program listens |
+| TypeScript | Yes | Yes | Yes | Vite URL (`http://127.0.0.1:<port>`) |
+| React | Yes | Yes | Yes | Vite URL (`http://127.0.0.1:<port>`) |
+| Vue | Yes | Yes | Yes | Vite URL (`http://127.0.0.1:<port>`) |
 
 Applications scans folders containing `artisan`, `composer.json`, `Cargo.toml`, `go.mod`, or a `package.json` with a `dev` script. You can also add a recognized project from another location.
 
-Vanilla Go and Vanilla Rust projects use specific layouts: Go needs a root `go.mod` and `main.go`; Rust needs `Cargo.toml` and `src/main.rs`. Start runs `go run .` or `cargo run` in a process group Yard owns. If Yard detects a loopback listener in the project folder, Browser opens it. Otherwise the project shows **Running · No browser URL** and Browser stays disabled. If the program listens on all interfaces, Yard warns you to bind it to `127.0.0.1`.
+Go and Rust projects use specific layouts: Go needs a root `go.mod` and `main.go`; Rust needs `Cargo.toml` and `src/main.rs`. Start runs `go run .` or `cargo run` in a process group Yard owns. If Yard detects a loopback listener in the project folder, Browser opens it. Otherwise the project shows **Running · No browser URL** and Browser stays disabled. If the program listens on all interfaces, Yard warns you to bind it to `127.0.0.1`.
 
-Vanilla TypeScript projects are created from Vite's `vanilla-ts` template. A standalone Node project needs a `package.json` `dev` script, a Vite dependency, and installed `node_modules` before Start appears. Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite URL once the listener appears.
+TypeScript, React, and Vue projects are Vite applications. TypeScript uses the `vanilla-ts` template, React uses `react-ts`, and Vue uses `vue-ts`. A standalone Node project needs a `package.json` `dev` script, a Vite dependency, and installed `node_modules` before Start appears. Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite URL once the listener appears.
 
 ### Known limitations
 
-- Start and Stop cover PHP projects with `public/index.php`, Laravel for Go/Rust, Vite TypeScript, and vanilla Go/Rust. Projects without a known safe run recipe stay Terminal-only.
+- Start and Stop cover PHP projects with `public/index.php`, Laravel for Go and Rust, Vite TypeScript, React, and Vue, and Go and Rust programs. Projects without a known safe run recipe stay Terminal-only.
 - A native program that never listens on a local port can run, but it has no Browser URL.
 - Projects with recognizable files but without one of Yard's supported layouts or run recipes can appear in Applications while remaining Terminal-only.
 
@@ -60,13 +62,13 @@ Yard uses tools only for the feature that needs them.
 | Project discovery | No extra dependency |
 | Runtime management | mise |
 | Laravel and Filament templates | PHP 8.3+, Composer, Node.js, npm |
-| Livewire, React, and Vue templates | PHP 8.3+, Composer, Node.js, npm, Git, Laravel CLI |
+| Laravel with Livewire, React, and Vue | PHP 8.3+, Composer, Node.js, npm, Git, Laravel CLI |
 | Statamic templates | PHP 8.3+, Composer |
 | Laravel for Go | Go 1.27+, Node.js, npm, Git, Laravel CLI |
 | Laravel for Rust | Rust 1.99+, Node.js, npm, Git, Laravel CLI |
-| Vanilla Go | Go 1.27+ |
-| Vanilla Rust | Rust 1.99+ and Cargo |
-| Vanilla TypeScript | Node.js and npm |
+| Go | Go 1.27+ |
+| Rust | Rust 1.99+ and Cargo |
+| TypeScript, React, and Vue | Node.js and npm |
 | Local container services | Docker and administrator authorization |
 | Mailpit | systemd user services |
 | PHP `.test` domains | nginx, dnsmasq, NetworkManager, administrator authorization |
@@ -127,9 +129,11 @@ Templates:
 - Statamic
 - Laravel for Go
 - Laravel for Rust
-- Vanilla Go
-- Vanilla Rust
-- Vanilla TypeScript
+- Go
+- Rust
+- TypeScript
+- React
+- Vue
 
 Project names start with a letter and may contain letters, numbers, and dashes.
 
@@ -172,7 +176,7 @@ For PHP projects, Start runs a PHP development server on a loopback port in the 
 
 For Laravel Go and Rust projects, Start runs `npm run dev` or `laravel dev` and Browser opens `http://127.0.0.1:8000`.
 
-For Vanilla TypeScript, Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite listener. For Vanilla Go and Rust, Start runs `go run .` or `cargo run`; Browser opens the loopback listener Yard finds in the project folder. If there is no listener, Start still reports the project as running and Browser remains disabled.
+For TypeScript, React, and Vue, Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite listener. For Go and Rust, Start runs `go run .` or `cargo run`; Browser opens the loopback listener Yard finds in the project folder. If there is no listener, Start still reports the project as running and Browser remains disabled.
 
 **Terminal** opens a shell in the project folder. **Editor** opens the project in your editor. **Folder** opens the file manager. **Remove from Yard** removes a manually added project from the list; it never deletes project files.
 
@@ -230,7 +234,7 @@ Lang manages runtime versions through mise:
 - **Remove** refuses versions still used by a project or global pin.
 - PHP settings are stored per mise PHP version.
 
-Supported runtime catalog: PHP, Node.js, Go, Rust, Python, Ruby, Java, Elixir, Bun, Deno, Zig, .NET, Clojure, and Scala. System-installed versions are shown when mise does not manage them.
+Supported runtime catalog: PHP, Node.js, Go, Rust, Python, Ruby, Java, Elixir, Bun, Deno, Zig, .NET, Clojure, Scala, Vue CLI, and React CLI. Vue CLI and React CLI are installed with mise like the other languages. System-installed versions are shown when mise does not manage them.
 
 Using a Node.js version for a project also writes `.nvmrc`. Open a new terminal after switching versions so the change takes effect.
 

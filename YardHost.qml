@@ -23,6 +23,8 @@ Item {
   property string selectedSite: ""
   property bool scopeChosen: false
   property string page: "apps"
+  property string query: ""
+  signal focusSearch()
   property string selectedService: "mailpit"
   property var services: []
   property bool servicesReady: false
@@ -32,6 +34,7 @@ Item {
   property bool phpReady: false
   property bool phpRefreshPending: false
   property bool sitesRefreshPending: false
+  property double runModalUntil: 0
   property var releaseLists: ({})
   property string jobOut: ""
   property bool createCli: true
@@ -76,6 +79,18 @@ Item {
   }
 
   function close() { dismissed() }
+
+  function cyclePage(delta) {
+    var order = ["start", "apps", "services", "php", "settings"]
+    var index = 0
+    for (var i = 0; i < order.length; i++) {
+      if (order[i] === page) index = i
+    }
+    var next = index + delta
+    while (next < 0) next += order.length
+    while (next >= order.length) next -= order.length
+    page = order[next]
+  }
 
   function yardProgram() {
     var path = Qt.resolvedUrl("bin/yard").toString()
@@ -280,6 +295,8 @@ Item {
     else if (kind === "rust-native") key = "start.done.rustNative"
     else if (kind === "go-native") key = "start.done.goNative"
     else if (kind === "typescript") key = "start.done.typescript"
+    else if (kind === "react-app") key = "start.done.reactApp"
+    else if (kind === "vue-app") key = "start.done.vueApp"
     var text = strings.t(key)
     if (!text || text === key) text = strings.t("start.done.php")
     return text.arg(site).arg(site)
@@ -300,6 +317,22 @@ Item {
     sitesRefreshPending = false
     sitesProc.command = [yardProgram(), "sites"]
     sitesProc.running = true
+  }
+
+  // A warm start can finish before the next frame. Keep the sentence on
+  // screen long enough to read it, and for the whole command when that is longer.
+  function holdRunModal(kind) {
+    busy = true
+    busyKind = kind
+    var wait = runModalUntil - Date.now()
+    if (wait > 40) {
+      runModalTimer.interval = Math.ceil(wait)
+      runModalTimer.start()
+      return
+    }
+    runModalUntil = 0
+    busy = false
+    busyKind = ""
   }
 
   function finishSitesRefresh() {
@@ -724,6 +757,7 @@ Item {
     trouble = ""
     notice = ""
     jobOut = ""
+    if (kind === "dev" || kind === "dev-stop") runModalUntil = Date.now() + 1000
     return true
   }
 
@@ -1060,6 +1094,7 @@ Item {
   }
 
   function finishJob(raw) {
+    runModalTimer.stop()
     busy = false
     var kind = busyKind
     busyKind = ""
@@ -1191,12 +1226,14 @@ Item {
       var startedSite = cleanName(data.site)
       if (startedSite !== "" && data.finished === true) notice = strings.t("apps.devFinished").arg(startedSite)
       else if (startedSite !== "") notice = strings.t("card.started").arg(startedSite)
+      if (kind === "dev") holdRunModal(kind)
       refreshSites()
       return
     }
     if (data.action === "dev-stop") {
       var stoppedSite = cleanName(data.site)
       if (stoppedSite !== "") notice = strings.t("card.stopped").arg(stoppedSite)
+      if (kind === "dev-stop") holdRunModal(kind)
       refreshSites()
       return
     }
@@ -1332,5 +1369,16 @@ Item {
     repeat: true
     running: false
     onTriggered: root.refreshCreateStatus()
+  }
+
+  Timer {
+    id: runModalTimer
+    repeat: false
+    onTriggered: {
+      if (root.busyKind !== "dev" && root.busyKind !== "dev-stop") return
+      root.runModalUntil = 0
+      root.busy = false
+      root.busyKind = ""
+    }
   }
 }
