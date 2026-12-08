@@ -497,8 +497,28 @@ create_steps() {
       ;;
     go-native)
       create_require_native_go
-      create_run_step "$log" "" go mod init "example.com/${name}" || return $?
-      printf '%s\n' 'package main' '' 'import "fmt"' '' 'func main() {' '	fmt.Println("Hello from Go")' '}' >"$dir/main.go"
+      mkdir -p -- "$dir" || return 1
+      create_run_step "$log" "$dir" go mod init "example.com/${name}" || return $?
+      cat >"$dir/main.go" <<'EOF' || return 1
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+)
+
+func main() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(ln.Addr().String())
+	http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Hello from Go")
+	}))
+}
+EOF
       ;;
     typescript)
       create_require_node

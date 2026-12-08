@@ -278,7 +278,7 @@ rust_fail_line() {
 
 
 dev_wait() {
-  local dir="$1" pid="$2" log="$3" kind="$4" i heard err strict=0
+  local dir="$1" pid="$2" log="$3" kind="$4" i heard err strict=0 status=0
   case "$kind" in
     rust|go|ts) strict=1 ;;
   esac
@@ -288,11 +288,23 @@ dev_wait() {
       return 0
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
+      status=0
+      wait "$pid" 2>/dev/null || status=$?
+      if [[ "$kind" == "gonative" || "$kind" == "rustnative" ]] && (( status == 0 )); then
+        DEV_FINISHED=1
+        return 0
+      fi
       break
     fi
     # A native program may be a worker with no HTTP listener. Once it has
     # stayed up, report it as running rather than waiting for a port forever.
-    if (( strict == 0 && i >= 6 )); then
+    # go run compiles before it listens, so a Go module gets longer than the
+    # few seconds used for a binary that is already built.
+    if [[ "$kind" == "gonative" ]]; then
+      if (( i >= 40 )); then
+        return 0
+      fi
+    elif (( strict == 0 && i >= 6 )); then
       return 0
     fi
     sleep 0.5
@@ -308,6 +320,7 @@ dev_wait() {
 start_dev() {
   local name="$1" dir="$2" kind="$3"
   local mise state log pidfile pid line cli suffix
+  DEV_FINISHED=0
   path_ok "$dir" || die "unknown project"
   case "$kind" in
     rust|go|ts)
@@ -371,6 +384,9 @@ start_dev() {
   printf '%s\n' "$pid" > "$pidfile"
   [[ "$pid" =~ ^[0-9]+$ ]] || die "the site did not start"
   dev_wait "$dir" "$pid" "$log" "$kind"
+  if [[ "${DEV_FINISHED:-0}" == 1 ]]; then
+    rm -f -- "$pidfile"
+  fi
 }
 
 
@@ -457,9 +473,15 @@ cmd_dev_start() {
   [[ -n "$dir" ]] || die "unknown project"
   kind=$(dev_kind "$dir" || true)
   if [[ -n "$kind" ]]; then
+    DEV_FINISHED=0
     start_dev "$name" "$dir" "$kind"
-    jq -cn --arg site "$name" --arg kind "$kind" \
-      '{ok:true, action:"dev-start", site:$site, kind:$kind, dev:true}'
+    if [[ "${DEV_FINISHED:-0}" == 1 ]]; then
+      jq -cn --arg site "$name" --arg kind "$kind" \
+        '{ok:true, action:"dev-start", site:$site, kind:$kind, dev:true, finished:true}'
+    else
+      jq -cn --arg site "$name" --arg kind "$kind" \
+        '{ok:true, action:"dev-start", site:$site, kind:$kind, dev:true, finished:false}'
+    fi
   elif [[ -n "$(site_public "$dir" || true)" ]]; then
     local port
     port=$(port_for "$name")

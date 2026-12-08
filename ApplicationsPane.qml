@@ -808,8 +808,9 @@ Item {
           }
         }
 
-        Row {
+        Flow {
           visible: root.currentVisible
+          width: parent.width
           spacing: Style.space(2)
 
           Button {

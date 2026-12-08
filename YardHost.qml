@@ -1189,7 +1189,8 @@ Item {
     }
     if (data.action === "dev-start") {
       var startedSite = cleanName(data.site)
-      if (startedSite !== "") notice = strings.t("card.started").arg(startedSite)
+      if (startedSite !== "" && data.finished === true) notice = strings.t("apps.devFinished").arg(startedSite)
+      else if (startedSite !== "") notice = strings.t("card.started").arg(startedSite)
       refreshSites()
       return
     }
