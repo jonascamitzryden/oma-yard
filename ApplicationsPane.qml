@@ -30,6 +30,12 @@ Item {
   property bool addOpen: false
   property bool picking: false
   property bool pickHandled: false
+  property string pickPurpose: ""
+  readonly property bool quickStart: {
+    if (!host || host.sitesKnown !== true) return false
+    if (!host.sites || host.sites.length === 0) return true
+    return host.projectRoots === 0
+  }
 
   function siteLang(site) {
     var lang = site && site.lang ? site.lang : "php"
@@ -50,12 +56,8 @@ Item {
   }
 
   function listSubtitle(site) {
-    var address = addressText(site)
-    if (address !== "") return address
-    if (siteNeedsSetup(site) && phrases) {
-      return siteRunning(site) ? phrases.t("apps.setupRunning") : phrases.t("apps.setup")
-    }
-    return pathLine(site)
+    var finished = host ? host.finishedSite : ""
+    return healthText(site)
   }
 
   function addressText(site) {
@@ -145,13 +147,37 @@ Item {
 
   function healthText(site) {
     if (!site || !phrases) return ""
+    var finished = host ? host.finishedSite : ""
     if (site.missing === true) return phrases.t("apps.healthMissing")
-    if (siteNeedsSetup(site)) return siteRunning(site)
-      ? phrases.t("apps.healthSetupRunning") : phrases.t("apps.healthSetup")
+    if (finished !== "" && finished === site.name && !siteRunning(site))
+      return phrases.t("apps.healthFailed")
+    if (siteNeedsSetup(site)) return phrases.t("apps.healthSetup")
     if (siteNoUrl(site)) return phrases.t("apps.healthRunningNoUrl")
     if (siteRunning(site)) return phrases.t("apps.healthRunning")
     if (site.hasDev === true || site.hasFront === true) return phrases.t("apps.healthStopped")
     return phrases.t("apps.healthNeedsRun")
+  }
+
+  function runtimeLine() {
+    var langs = host && host.languages ? host.languages : []
+    if (!phrases) return ""
+    var names = []
+    var order = ["php", "node", "go", "rust"]
+    for (var i = 0; i < order.length; i++) {
+      var found = null
+      for (var j = 0; j < langs.length; j++) {
+        if (langs[j].id === order[i]) found = langs[j]
+      }
+      if (!found) continue
+      var version = found.active || found.system || ""
+      if (version === "") continue
+      var key = "lang." + order[i]
+      var label = phrases.t(key)
+      if (!label || label === key) label = order[i]
+      names.push(label + " " + version)
+    }
+    if (names.length === 0) return phrases.t("apps.quickRuntimesNone")
+    return phrases.t("apps.quickRuntimes").arg(names.join(", "))
   }
 
   function databaseSetupLine(site) {
@@ -228,8 +254,17 @@ Item {
     if (pickProc.running) pickProc.running = false
   }
 
-  function startPick() {
-    if (!host || host.busy || host.previewMode || picking || !addOpen) return
+  function openLinkForm() {
+    addOpen = true
+  }
+
+  function startPick(purpose) {
+    if (!host || host.busy || host.previewMode || picking) return
+    pickPurpose = purpose === "root" ? "root" : "link"
+    if (pickPurpose === "link") {
+      if (!addOpen && !quickStart) return
+      addOpen = true
+    }
     pickHandled = false
     picking = true
     pickTimer.restart()
@@ -240,7 +275,8 @@ Item {
   }
 
   function notePick(kind, detail) {
-    if (!host || !phrases || !addOpen) return
+    if (!host || !phrases) return
+    if (!addOpen && pickPurpose !== "root") return
     if (kind === "path") {
       host.notice = ""
       host.trouble = phrases.t("apps.badPath")
@@ -249,10 +285,31 @@ Item {
     host.reportTrouble(phrases.t("apps.pickFailed"), "pick", detail || "")
   }
 
+  function finishRoot(raw) {
+    if (!host || !phrases) return
+    var text = String(raw || "")
+    var brace = text.indexOf("{")
+    if (brace > 0) text = text.slice(brace)
+    var data
+    try { data = JSON.parse(text) } catch (e) {
+      host.reportTrouble(phrases.t("apps.pickFailed"), "settings", "")
+      return
+    }
+    if (!data || data.ok !== true) {
+      var reason = data && data.error ? String(data.error) : ""
+      host.reportTrouble(reason !== "" ? reason : phrases.t("apps.pickFailed"), "settings", reason)
+      return
+    }
+    host.notice = phrases.t("apps.quickLead")
+    host.trouble = ""
+    host.refreshSites()
+  }
+
   function finishPick(raw) {
     pickTimer.stop()
     picking = false
-    if (pickHandled || !addOpen || !host) return
+    if (pickHandled || !host) return
+    if (pickPurpose !== "root" && !addOpen) return
     pickHandled = true
     var text = String(raw || "")
     var brace = text.indexOf("{")
@@ -264,12 +321,17 @@ Item {
     }
     if (data && data.ok === true && data.cancelled === true) return
     if (data && data.ok === true) {
-      if (pathEdited) return
       var folder = host.cleanPath(data.path)
       if (folder === "") {
         notePick("path")
         return
       }
+      if (pickPurpose === "root") {
+        rootProc.command = [host.yardProgram(), "settings", "root-add", folder]
+        rootProc.running = true
+        return
+      }
+      if (pathEdited) return
       pathField.text = folder
       if (!nameTouched) nameField.text = suggestName(folder)
       return
@@ -320,7 +382,12 @@ Item {
   Item {
     id: listPane
     width: root.stacked ? parent.width : Math.min(260, Math.round(parent.width * 0.42))
-    height: root.stacked ? Math.round(parent.height * 0.5) : parent.height
+    height: {
+      if (!root.stacked) return parent.height
+      if (root.quickStart && root.listedCount === 0)
+        return Math.min(Math.round(parent.height * 0.46), listColumn.implicitHeight)
+      return Math.round(parent.height * 0.5)
+    }
 
     Flickable {
       id: listFlick
@@ -434,7 +501,7 @@ Item {
               bordered: false
               fontSize: Style.font.bodySmall
               enabled: root.host && !root.host.busy && !root.picking
-              onClicked: root.startPick()
+              onClicked: root.startPick("link")
             }
             Button {
               text: root.phrases ? root.phrases.t("apps.addButton") : ""
@@ -448,7 +515,7 @@ Item {
         }
 
         PlainText {
-          visible: root.host && root.host.sites.length === 0 && root.host.sitesLoading === true
+          visible: root.host && root.host.sitesKnown !== true
           width: parent.width
           wrapMode: Text.WordWrap
           text: root.phrases ? root.phrases.t("apps.loading") : ""
@@ -457,7 +524,7 @@ Item {
         }
 
         PlainText {
-          visible: root.host && root.host.sites.length === 0 && root.host.sitesLoading !== true
+          visible: root.quickStart
           width: parent.width
           wrapMode: Text.WordWrap
           text: root.phrases ? root.phrases.t("apps.empty") : ""
@@ -548,18 +615,128 @@ Item {
         spacing: Style.space(10)
 
         PlainText {
-          visible: !root.inList
+          visible: !root.inList && !root.quickStart
           width: parent.width
           wrapMode: Text.WordWrap
           text: {
             if (!root.phrases) return ""
-            if (root.host && root.host.sites.length === 0 && root.host.sitesLoading === true) {
-              return root.phrases.t("apps.loading")
-            }
+            if (root.host && root.host.sitesKnown !== true) return root.phrases.t("apps.loading")
             return root.phrases.t("apps.choose")
           }
           color: Qt.darker(Commons.Color.popups.text, 1.25)
           font.pixelSize: Style.font.body
+        }
+
+        Rectangle {
+          visible: root.quickStart && !root.inList
+          width: parent.width
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.popups.text, 0.035)
+          implicitHeight: quickColumn.implicitHeight + Style.space(24)
+          height: implicitHeight
+
+          Column {
+            id: quickColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
+            anchors.topMargin: Style.space(12)
+            spacing: Style.space(6)
+
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickTitle") : ""
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: {
+                if (!root.phrases || !root.host) return ""
+                var roots = root.host.projectRoots
+                return roots === 0 ? root.phrases.t("apps.quickNoRoot") : root.phrases.t("apps.quickLead")
+              }
+              font.pixelSize: Style.font.bodySmall
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(8)
+
+              Button {
+                text: root.phrases ? root.phrases.t("apps.quickChoose") : ""
+                bordered: false
+                selected: true
+                fontSize: Style.font.bodySmall
+                enabled: root.host && !root.host.busy && !root.picking
+                onClicked: root.startPick(root.host && root.host.projectRoots === 0 ? "root" : "link")
+              }
+              Button {
+                text: root.phrases ? root.phrases.t("apps.quickCreate") : ""
+                bordered: false
+                fontSize: Style.font.bodySmall
+                enabled: root.host && !root.host.busy
+                onClicked: if (root.host) root.host.page = "start"
+              }
+              Button {
+                text: root.phrases ? root.phrases.t("apps.quickLink") : ""
+                bordered: false
+                fontSize: Style.font.bodySmall
+                enabled: root.host && !root.host.busy
+                onClicked: root.openLinkForm()
+              }
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickStepFolder") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickStepProject") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickStepRuntime") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickStepStart") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickStepBrowser") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: {
+                var langs = root.host ? root.host.languages : []
+                return root.runtimeLine()
+              }
+              color: Qt.darker(Commons.Color.popups.text, 1.25)
+              font.pixelSize: Style.font.caption
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickOwns") : ""
+              color: Qt.darker(Commons.Color.popups.text, 1.25)
+              font.pixelSize: Style.font.caption
+            }
+          }
         }
 
         PlainText {
@@ -573,10 +750,28 @@ Item {
 
         PlainText {
           visible: root.currentVisible && root.healthText(root.current) !== ""
-          text: root.healthText(root.current)
-          color: root.siteNeedsSetup(root.current) ? Commons.Color.accent
-                 : (root.siteRunning(root.current) ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.25))
+          text: {
+            var finished = root.host ? root.host.finishedSite : ""
+            return root.healthText(root.current)
+          }
+          color: {
+            var finished = root.host ? root.host.finishedSite : ""
+            if (root.current && finished === root.current.name && !root.siteRunning(root.current))
+              return Commons.Color.warning
+            return root.siteNeedsSetup(root.current) ? Commons.Color.accent
+                   : (root.siteRunning(root.current) ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.25))
+          }
           font.pixelSize: Style.font.caption
+        }
+
+        PlainText {
+          visible: root.currentVisible && root.host && root.host.finishedSite === root.current.name
+                   && !root.siteRunning(root.current)
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("apps.failedNext") : ""
+          color: Qt.darker(Commons.Color.popups.text, 1.25)
+          font.pixelSize: Style.font.bodySmall
         }
 
         PlainText {
@@ -1131,25 +1326,10 @@ Item {
       }
     }
 
-    PlainText {
-      id: setupMark
-      visible: row.showSetup || row.running
-      anchors.right: parent.right
-      anchors.rightMargin: Style.space(8)
-      anchors.verticalCenter: parent.verticalCenter
-      text: pane.phrases
-            ? (row.showSetup
-               ? (row.running ? pane.phrases.t("apps.setupRunning") : pane.phrases.t("apps.setup"))
-               : pane.phrases.t("apps.running"))
-            : ""
-      color: row.showSetup ? Commons.Color.accent : Commons.Color.muted
-      font.pixelSize: Style.font.caption
-    }
-
     Column {
       anchors.left: mark.right
       anchors.leftMargin: Style.space(8)
-      anchors.right: row.showSetup || row.running ? setupMark.left : parent.right
+      anchors.right: parent.right
       anchors.rightMargin: Style.space(8)
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(1)
@@ -1164,10 +1344,20 @@ Item {
       }
       PlainText {
         width: parent.width
-        text: pane.listSubtitle(row.modelData)
-        elide: Text.ElideMiddle
+        text: {
+          var finished = pane.host ? pane.host.finishedSite : ""
+          return pane.listSubtitle(row.modelData)
+        }
+        elide: Text.ElideRight
         font.pixelSize: Style.font.caption
-        color: Qt.darker(Commons.Color.popups.text, 1.35)
+        color: {
+          var finished = pane.host ? pane.host.finishedSite : ""
+          if (row.modelData && finished === row.modelData.name && !pane.siteRunning(row.modelData))
+            return Commons.Color.warning
+          return row.showSetup || row.running
+                 ? Commons.Color.accent
+                 : Qt.darker(Commons.Color.popups.text, 1.35)
+        }
       }
     }
 
@@ -1205,6 +1395,14 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.finishPick(text)
+    }
+  }
+
+  Process {
+    id: rootProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.finishRoot(text)
     }
   }
 }

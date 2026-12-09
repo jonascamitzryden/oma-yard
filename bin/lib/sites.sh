@@ -915,10 +915,16 @@ cmd_sites() {
 
   write_front_configs >/dev/null || true
 
+  local root_count=0 root_line=""
+  while IFS= read -r root_line; do
+    [[ -n "$root_line" ]] || continue
+    root_count=$((root_count + 1))
+  done < <(park_roots)
+
   if (( ${#objects[@]} )); then
-    printf '%s\n' "${objects[@]}" | jq -sc '{ok:true, sites:.}'
+    printf '%s\n' "${objects[@]}" | jq -sc --argjson roots "$root_count" '{ok:true, sites:., roots:$roots}'
   else
-    jq -cn '{ok:true, sites:[]}'
+    jq -cn --argjson roots "$root_count" '{ok:true, sites:[], roots:$roots}'
   fi
 }
 

@@ -20,6 +20,9 @@ Item {
   property var languages: []
   property var sites: []
   readonly property bool sitesLoading: sitesProc.running
+  property bool sitesKnown: false
+  property int projectRoots: -1
+  property string finishedSite: ""
   property string selectedSite: ""
   property bool scopeChosen: false
   property string page: "apps"
@@ -456,6 +459,9 @@ Item {
       if (name === selectedSite) stillThere = true
     }
     sites = next
+    sitesKnown = true
+    if (typeof data.roots === "number" && data.roots >= 0 && data.roots <= 12)
+      projectRoots = data.roots
     if (!stillThere) selectedSite = ""
     if (!scopeChosen && selectedSite === "" && next.length > 0) {
       var pick = ""
@@ -1224,8 +1230,13 @@ Item {
     }
     if (data.action === "dev-start") {
       var startedSite = cleanName(data.site)
-      if (startedSite !== "" && data.finished === true) notice = strings.t("apps.devFinished").arg(startedSite)
-      else if (startedSite !== "") notice = strings.t("card.started").arg(startedSite)
+      if (startedSite !== "" && data.finished === true) {
+        notice = strings.t("apps.devFinished").arg(startedSite)
+        finishedSite = startedSite
+      } else if (startedSite !== "") {
+        notice = strings.t("card.started").arg(startedSite)
+        if (finishedSite === startedSite) finishedSite = ""
+      }
       if (kind === "dev") holdRunModal(kind)
       refreshSites()
       return
@@ -1233,6 +1244,7 @@ Item {
     if (data.action === "dev-stop") {
       var stoppedSite = cleanName(data.site)
       if (stoppedSite !== "") notice = strings.t("card.stopped").arg(stoppedSite)
+      if (stoppedSite !== "" && finishedSite === stoppedSite) finishedSite = ""
       if (kind === "dev-stop") holdRunModal(kind)
       refreshSites()
       return

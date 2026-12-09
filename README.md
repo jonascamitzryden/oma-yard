@@ -11,7 +11,8 @@ Yard is currently in the beta channel. See the [GitHub Releases](https://github.
 - Creates Laravel, Livewire, React, Vue, Filament, Statamic, Go, Rust, and TypeScript projects.
 - Finds projects in configured folders and folders you add manually.
 - Shows each project's stack, runtimes, dependencies, database, and setup state.
-- Starts and stops only development servers Yard owns.
+- Starts and stops only the development servers and services Yard created.
+- Does not delete project folders. Removing a project from Yard only removes the link.
 - Opens a running project in the browser without starting it.
 - Manages runtime versions through mise, with per-project pins.
 - Installs and controls local development services.
@@ -141,9 +142,21 @@ During creation, Yard downloads the framework scaffold. Composer, npm, Cargo, an
 
 Yard does not run database migrations automatically. Go and Rust Laravel projects default to PostgreSQL in their upstream scaffolds; Yard does not change a project's database driver.
 
+### Quick start
+
+When Yard has no project folder, or no project is listed, Applications shows a Quick start card:
+
+1. Choose a project folder.
+2. Create a project, or link one you already have.
+3. Check the runtime it needs. The card lists the PHP, Node.js, Go, and Rust versions already installed.
+4. Start the project.
+5. Open Browser.
+
+Cancelling the folder chooser writes nothing. Yard starts and stops the servers and services it created. It does not delete project folders.
+
 ### Applications
 
-Applications scans the configured project folders. It supports favorites, filters, hiding, and removing a project from Yard without deleting its files.
+Applications scans the configured project folders. It supports favorites, filters, hiding, and removing a project from Yard without deleting its files. Each application has one status line.
 
 The inspector shows:
 
@@ -156,13 +169,13 @@ The inspector shows:
 
 Health states:
 
-- **Setup needed** — a known setup action is required.
-- **Setup needed · Running** — the app is running but setup is incomplete.
+- **Ready** — no setup blocker was detected and the project can be started.
+- **Setup required** — a known setup action is required. The setup summary stays on the application.
 - **Running** — a Yard-owned development server is active.
-- **Running · No browser URL** — the server is active but has no detected local port, so Browser stays disabled.
-- **Stopped · Ready to start** — no setup blocker was detected and the project can be started.
+- **Running without a browser URL** — the server is active but has no detected local port, so Browser stays disabled.
+- **Failed** — the last start ran and finished without keeping a local address open.
+- **Missing** — a project added manually no longer exists on disk. Put the folder back, or remove the project from Yard.
 - **Ready to configure** — the project is recognized but needs configuration or a supported run recipe.
-- **Missing folder** — a project added manually no longer exists on disk.
 
 #### Start, Stop, and Browser
 
