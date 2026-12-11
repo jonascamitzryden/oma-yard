@@ -355,9 +355,13 @@ read_stack() {
 }
 
 
-each_site() {
-  local -A hidden=() seen=()
-  local state line name path dir real count=0 root root_real parent label hide_flag
+# Columns: name, dir, linked, missing, hidden, holds, holder.
+# holds is 1 when this row owns the .test name. A later folder with the same
+# name is still listed, with holds 0 and the holding folder in the last column.
+# The holder keeps the name. The other row is not a second DNS name.
+scan_site_rows() {
+  local -A hidden=() seen=() holder_of=()
+  local state name path dir real count=0 root root_real hide_flag holder missing
   state=$(state_path || true)
   if [[ -n "$state" && -f "$state/hidden" ]]; then
     while IFS= read -r name || [[ -n "$name" ]]; do
@@ -380,10 +384,17 @@ each_site() {
       is_parked_dir "$dir" || park_native_dir "$dir" || is_node_dir "$dir" || continue
       real=$(realpath -e "$dir" 2>/dev/null || true)
       [[ "$real" == "$dir" ]] || continue
-      seen["$name"]=1
       hide_flag=0
       [[ -n "${hidden[$name]+x}" ]] && hide_flag=1
-      printf '%s\t%s\t0\t0\t%s\n' "$name" "$real" "$hide_flag"
+      if [[ -n "${seen[$name]+x}" ]]; then
+        holder=${holder_of[$name]:-}
+        path_ok "$holder" || holder=""
+        printf '%s\t%s\t0\t0\t%s\t0\t%s\n' "$name" "$real" "$hide_flag" "$holder"
+      else
+        seen["$name"]=1
+        holder_of["$name"]=$real
+        printf '%s\t%s\t0\t0\t%s\t1\t\n' "$name" "$real" "$hide_flag"
+      fi
       count=$((count + 1))
     done < <(find "$root_real" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort)
     (( count >= 40 )) && break
@@ -393,17 +404,35 @@ each_site() {
     (( count >= 40 )) && break
     name_ok "$name" || continue
     path_ok "$path" || continue
-    [[ -z "${seen[$name]+x}" ]] || continue
-    seen["$name"]=1
     hide_flag=0
     [[ -n "${hidden[$name]+x}" ]] && hide_flag=1
     if [[ -d "$path" && ! -L "$path" ]] && real=$(realpath -e "$path" 2>/dev/null) && [[ "$real" == "$path" ]] && is_linked_dir "$path"; then
-      printf '%s\t%s\t1\t0\t%s\n' "$name" "$path" "$hide_flag"
+      missing=0
+      dir=$path
     else
-      printf '%s\t%s\t1\t1\t%s\n' "$name" "$path" "$hide_flag"
+      missing=1
+      dir=$path
+    fi
+    if [[ -n "${seen[$name]+x}" ]]; then
+      holder=${holder_of[$name]:-}
+      path_ok "$holder" || holder=""
+      printf '%s\t%s\t1\t%s\t%s\t0\t%s\n' "$name" "$dir" "$missing" "$hide_flag" "$holder"
+    else
+      seen["$name"]=1
+      holder_of["$name"]=$dir
+      printf '%s\t%s\t1\t%s\t%s\t1\t\n' "$name" "$dir" "$missing" "$hide_flag"
     fi
     count=$((count + 1))
   done < "$state/links"
+}
+
+
+each_site() {
+  local name dir linked missing hidden holds holder
+  while IFS=$'\t' read -r name dir linked missing hidden holds holder; do
+    [[ "$holds" == "1" ]] || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$dir" "$linked" "$missing" "$hidden"
+  done < <(scan_site_rows)
 }
 
 
@@ -682,6 +711,73 @@ database_scan() {
 }
 
 
+alias_file() {
+  local state
+  state=$(state_path || true)
+  [[ -n "$state" ]] || return 1
+  printf '%s\n' "$state/aliases"
+}
+
+
+read_aliases() {
+  local file name alias count=0
+  file=$(alias_file || true)
+  [[ -n "$file" && -f "$file" && ! -L "$file" ]] || return 0
+  while IFS=$'\t' read -r name alias || [[ -n "${name:-}" ]]; do
+    name_ok "$name" || continue
+    name_ok "$alias" || continue
+    [[ "$name" != "$alias" ]] || continue
+    printf '%s\t%s\n' "$name" "$alias"
+    count=$((count + 1))
+    (( count >= 40 )) && break
+  done < "$file"
+}
+
+
+write_alias_rows() {
+  local state file
+  state=$(ensure_state) || return 1
+  file="$state/aliases"
+  cat > "$file.tmp.$$"
+  mv "$file.tmp.$$" "$file"
+}
+
+
+holder_dir() {
+  local want="$1" name dir holds
+  name_ok "$want" || return 1
+  while IFS=$'\t' read -r name dir _ _ _ holds _; do
+    [[ "$holds" == "1" && "$name" == "$want" ]] || continue
+    path_ok "$dir" || return 1
+    printf '%s\n' "$dir"
+    return 0
+  done < <(scan_site_rows)
+  return 1
+}
+
+
+json_aliases_for() {
+  local site="$1" lines="" a_site a_name held
+  name_ok "$site" || { printf '%s' '[]'; return 0; }
+  while IFS=$'\t' read -r a_site a_name || [[ -n "${a_site:-}" ]]; do
+    [[ "$a_site" == "$site" ]] || continue
+    held=""
+    if [[ -n "${holder_dirs[$a_name]+x}" ]]; then
+      held=${holder_dirs[$a_name]}
+    fi
+    lines+="${a_name}"$'\t'"${held}"$'\n'
+  done < <(read_aliases)
+  if [[ -z "$lines" ]]; then
+    printf '%s' '[]'
+    return 0
+  fi
+  printf '%s' "$lines" | jq -Rsc '
+    split("\n")
+    | map(select(length > 0) | split("\t") | {name: .[0], heldBy: (.[1] // "")})
+  '
+}
+
+
 cmd_sites() {
   [[ $# -eq 0 ]] || die "sites takes no arguments"
   local root root_real dir name mise="" current_out line tool version pin from
@@ -690,11 +786,15 @@ cmd_sites() {
   local setup_db_driver="" setup_db_configured=false setup_db_local=false setup_db_port=0 setup_db_port_open=false
   local state fav_name park_name serve_port favorite has_artisan has_front has_dev dev_port dev_owned fav_count=0
   local dev_kind_id="" dev_wildcard=false
-  local dir linked missing hidden folder="" show_path="" lang="php" rust_wants="" stack_json="[]" heard=""
+  local dir linked missing hidden holds holder folder="" show_path="" lang="php" rust_wants="" stack_json="[]" heard=""
   local sys_php="" sys_node="" sys_go="" sys_rust="" global_current="" tool_lines="" ckey="" ctool="" cver=""
+  local select_key="" held_by="" alias_json="[]" select_n=2 row_name row_dir row_holds
   local -a objects=()
   local -A favs=()
   local -A current_ver=()
+  local -A holder_names=()
+  local -A holder_dirs=()
+  local -A used_select=()
   mise=$(mise_bin)
   state=$(state_path || true)
   if [[ -n "$state" && -f "$state/favorites" ]]; then
@@ -714,9 +814,40 @@ cmd_sites() {
   if [[ -n "$mise" ]]; then
     global_current=$("$mise" current 2>/dev/null || true)
   fi
-  while IFS=$'\t' read -r name dir linked missing hidden; do
+  while IFS=$'\t' read -r row_name row_dir _ _ _ row_holds _; do
+    [[ "$row_holds" == "1" ]] || continue
+    name_ok "$row_name" || continue
+    holder_names["$row_name"]=1
+    if path_ok "$row_dir"; then
+      holder_dirs["$row_name"]=$row_dir
+    fi
+  done < <(scan_site_rows)
+  while IFS=$'\t' read -r name dir linked missing hidden holds holder; do
     (( count >= 40 )) && break
     name_ok "$name" || continue
+    select_key=$name
+    held_by=""
+    if [[ "$holds" != "1" ]]; then
+      select_n=2
+      select_key=""
+      while (( select_n <= 40 )); do
+        select_key="${name}--held-${select_n}"
+        if name_ok "$select_key" && [[ -z "${holder_names[$select_key]+x}" && -z "${used_select[$select_key]+x}" ]]; then
+          break
+        fi
+        select_key=""
+        select_n=$((select_n + 1))
+      done
+      [[ -n "$select_key" ]] || continue
+      held_by=$holder
+      path_ok "$held_by" || held_by=""
+    fi
+    used_select["$select_key"]=1
+    alias_json="[]"
+    if [[ "$holds" == "1" ]]; then
+      alias_json=$(json_aliases_for "$name")
+      [[ "$alias_json" == \[*\] ]] || alias_json="[]"
+    fi
     php_wants=""
     node_wants=""
     nvmrc=""
@@ -869,10 +1000,16 @@ cmd_sites() {
         fi
       fi
     fi
-    serve_port=$(serving_port "$name")
+    if [[ "$holds" == "1" ]]; then
+      serve_port=$(serving_port "$name")
       [[ "$serve_port" =~ ^[0-9]+$ ]] || serve_port=0
       php_serving=$(serving_php "$name")
       version_ok "$php_serving" || php_serving=""
+    else
+      serve_port=0
+      php_serving=""
+      dev_owned=false
+    fi
       obj=$(jq -cn \
         --arg name "$name" \
         --arg park "$park_name" \
@@ -908,10 +1045,14 @@ cmd_sites() {
         --argjson linked "$([[ $linked == "1" ]] && echo true || echo false)" \
         --argjson hidden "$([[ $hidden == "1" ]] && echo true || echo false)" \
         --argjson missing "$([[ $missing == "1" ]] && echo true || echo false)" \
-         '{name:$name, park:$park, phpWants:$phpWants, nodeWants:$nodeWants, phpServing:$phpServing, nvmrc:$nvmrc, lang:$lang, rustWants:$rustWants, stack:$stack, setupComposer:$setupComposer, setupPackage:$setupPackage, setupMissing:$setupMissing, setupNpm:$setupNpm, setupBuild:$setupBuild, dbDriver:$dbDriver, dbConfigured:$dbConfigured, dbLocal:$dbLocal, dbPort:$dbPort, dbPortOpen:$dbPortOpen, tools:$tools, favorite:$favorite, hasArtisan:$hasArtisan, hasFront:$hasFront, hasDev:$hasDev, devPort:$devPort, devOwned:$devOwned, devKind:$devKind, devWildcard:$devWildcard, port:$port, path:$path, folder:$folder, linked:$linked, hidden:$hidden, missing:$missing}')
+        --arg select "$select_key" \
+        --argjson holds "$([[ $holds == "1" ]] && echo true || echo false)" \
+        --arg heldBy "$held_by" \
+        --argjson aliases "$alias_json" \
+         '{name:$name, select:$select, holds:$holds, heldBy:$heldBy, aliases:$aliases, park:$park, phpWants:$phpWants, nodeWants:$nodeWants, phpServing:$phpServing, nvmrc:$nvmrc, lang:$lang, rustWants:$rustWants, stack:$stack, setupComposer:$setupComposer, setupPackage:$setupPackage, setupMissing:$setupMissing, setupNpm:$setupNpm, setupBuild:$setupBuild, dbDriver:$dbDriver, dbConfigured:$dbConfigured, dbLocal:$dbLocal, dbPort:$dbPort, dbPortOpen:$dbPortOpen, tools:$tools, favorite:$favorite, hasArtisan:$hasArtisan, hasFront:$hasFront, hasDev:$hasDev, devPort:$devPort, devOwned:$devOwned, devKind:$devKind, devWildcard:$devWildcard, port:$port, path:$path, folder:$folder, linked:$linked, hidden:$hidden, missing:$missing}')
     objects+=("$obj")
     count=$((count + 1))
-  done < <(each_site)
+  done < <(scan_site_rows)
 
   write_front_configs >/dev/null || true
 
@@ -1108,7 +1249,13 @@ cmd_link() {
   [[ "$real" == "$path" ]] || die "invalid path"
   is_linked_dir "$path" || die "that folder is not a project."
   row=$(find_site "$name" || true)
-  [[ -z "$row" ]] || die "that name is already in use."
+  if [[ -n "$row" ]]; then
+    IFS=$'\t' read -r _ dir _ _ _ <<<"$row"
+    if path_ok "$dir"; then
+      die "${name}.test is held by ${dir}"
+    fi
+    die "that name is already in use."
+  fi
   while IFS=$'\t' read -r _ _; do
     count=$((count + 1))
   done < <(read_link_rows)
@@ -1172,4 +1319,73 @@ cmd_show() {
   drop_hidden "$name"
   write_front_configs || die "could not store the site"
   jq -cn --arg site "$name" '{ok:true, action:"show", site:$site}'
+}
+
+
+alias_owner_dir() {
+  local want="$1" site alias dir
+  name_ok "$want" || return 1
+  while IFS=$'\t' read -r site alias; do
+    [[ "$alias" == "$want" ]] || continue
+    dir=$(holder_dir "$site" || true)
+    path_ok "$dir" || dir=""
+    [[ -n "$dir" ]] || continue
+    printf '%s\n' "$dir"
+    return 0
+  done < <(read_aliases)
+  return 1
+}
+
+
+cmd_alias() {
+  [[ $# -eq 3 ]] || die "usage: yard alias <add|remove> <project> <name>"
+  local action="$1" site="$2" alias="$3" row dir missing hidden holder owner count=0 site_count=0 other_site other_alias
+  local -a kept=()
+  [[ "$action" == "add" || "$action" == "remove" ]] || die "usage: yard alias <add|remove> <project> <name>"
+  name_ok "$site" || die "unknown project"
+  name_ok "$alias" || die "invalid name"
+  [[ "$alias" != "$site" ]] || die "invalid name"
+  explain_site "$site"
+  row=$(find_site "$site" || true)
+  [[ -n "$row" ]] || die "unknown project"
+  IFS=$'\t' read -r _ dir _ missing hidden <<<"$row"
+  [[ "$missing" == "0" && "$hidden" == "0" && -n "$dir" ]] || die "unknown project"
+  [[ -n "$(site_public "$dir" || true)" ]] || die "this project has no public/index.php."
+  if [[ "$action" == "add" ]]; then
+    holder=$(holder_dir "$alias" || true)
+    if [[ -n "$holder" ]]; then
+      die "${alias}.test is held by ${holder}"
+    fi
+    owner=$(alias_owner_dir "$alias" || true)
+    if [[ -n "$owner" ]]; then
+      die "${alias}.test is held by ${owner}"
+    fi
+    while IFS=$'\t' read -r other_site other_alias; do
+      count=$((count + 1))
+      [[ "$other_site" == "$site" ]] && site_count=$((site_count + 1))
+    done < <(read_aliases)
+    (( count >= 40 || site_count >= 8 )) && die "the list is full."
+    {
+      read_aliases
+      printf '%s\t%s\n' "$site" "$alias"
+    } | write_alias_rows || die "could not store the site"
+  else
+    local found=0
+    while IFS=$'\t' read -r other_site other_alias; do
+      if [[ "$other_site" == "$site" && "$other_alias" == "$alias" ]]; then
+        found=1
+        continue
+      fi
+      kept+=("${other_site}"$'\t'"${other_alias}")
+    done < <(read_aliases)
+    [[ "$found" == 1 ]] || die "invalid name"
+    if (( ${#kept[@]} )); then
+      printf '%s\n' "${kept[@]}" | write_alias_rows || die "could not store the site"
+    else
+      : | write_alias_rows || die "could not store the site"
+    fi
+  fi
+  write_front_configs || die "could not store the site"
+  jq -cn --arg site "$site" --arg alias "$alias" --arg action "$action" \
+    '{ok:true, action:("alias-" + $action), site:$site, alias:$alias}'
 }

@@ -76,8 +76,9 @@ notice_is_flag() {
 }
 
 retype_error() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.test[[:space:]]is[[:space:]]held[[:space:]]by[[:space:]]/[A-Za-z0-9._+/-]+$ ]] && return 0
   case "$1" in
-    "invalid name" | "invalid path" | "that name is already in use." | "that folder is not a project." | "the list is full." | "the hidden list is full." | "unknown project" | "Use a name that starts with a letter. Letters, numbers, and dashes only." | "A folder with that name is already in ~/Projects." | "Yard is already creating an application." | "Install the Laravel CLI first.") return 0 ;;
+    "invalid name" | "invalid path" | "that name is already in use." | "that folder is not a project." | "the list is full." | "the hidden list is full." | "unknown project" | "this project has no public/index.php." | "Use a name that starts with a letter. Letters, numbers, and dashes only." | "A folder with that name is already in ~/Projects." | "Yard is already creating an application." | "Install the Laravel CLI first.") return 0 ;;
   esac
   return 1
 }
@@ -793,6 +794,7 @@ case "$command_name" in
   notify) cmd_notify "$@" ;;
   agent-error) cmd_agent_error "$@" ;;
   link) cmd_link "$@" ;;
+  alias) cmd_alias "$@" ;;
   unlink) cmd_unlink "$@" ;;
   hide) cmd_hide "$@" ;;
   show) cmd_show "$@" ;;

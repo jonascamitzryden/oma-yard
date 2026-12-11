@@ -144,9 +144,7 @@ Item {
   }
 
   function scopedName() {
-    var site = siteNamed(selectedSite)
-    if (!site || site.hidden === true || site.missing === true) return ""
-    return cleanName(selectedSite)
+    return commandSite()
   }
 
   function cleanConstraint(value) {
@@ -236,7 +234,10 @@ Item {
   }
 
   function retypeError(value) {
-    switch (String(value || "")) {
+    var text = String(value || "")
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.test is held by \/[A-Za-z0-9._+/-]+$/.test(text))
+      return true
+    switch (text) {
       case "invalid name":
       case "invalid path":
       case "that name is already in use.":
@@ -244,6 +245,7 @@ Item {
       case "the list is full.":
       case "the hidden list is full.":
       case "unknown project":
+      case "this project has no public/index.php.":
       case "Use a name that starts with a letter. Letters, numbers, and dashes only.":
       case "A folder with that name is already in ~/Projects.":
       case "Yard is already creating an application.":
@@ -419,8 +421,22 @@ Item {
       if (folder.indexOf("..") >= 0 || !/^[A-Za-z0-9._-]{1,80}$/.test(folder)) folder = ""
       var port = Number(item.port)
       if (!(port >= 8100 && port <= 8199)) port = 0
+      var select = cleanName(item.select)
+      if (select === "") select = name
+      var heldBy = cleanPath(item.heldBy)
+      var aliases = []
+      var rawAliases = item.aliases || []
+      for (var a = 0; a < rawAliases.length && aliases.length < 8; a++) {
+        var aliasName = cleanName(rawAliases[a] && rawAliases[a].name)
+        if (aliasName === "" || aliasName === name) continue
+        aliases.push({ name: aliasName, heldBy: cleanPath(rawAliases[a].heldBy) })
+      }
       next.push({
         name: name,
+        select: select,
+        holds: item.holds !== false,
+        heldBy: heldBy,
+        aliases: aliases,
         park: park,
         phpWants: cleanConstraint(item.phpWants),
         nodeWants: cleanConstraint(item.nodeWants),
@@ -456,7 +472,7 @@ Item {
         hidden: item.hidden === true,
         missing: item.missing === true
       })
-      if (name === selectedSite) stillThere = true
+      if (select === selectedSite || name === selectedSite) stillThere = true
     }
     sites = next
     sitesKnown = true
@@ -466,10 +482,10 @@ Item {
     if (!scopeChosen && selectedSite === "" && next.length > 0) {
       var pick = ""
       for (var k = 0; k < next.length; k++) {
-        if (next[k].hidden === true || next[k].missing === true) continue
-        if (pick === "") pick = next[k].name
+        if (next[k].hidden === true || next[k].missing === true || next[k].holds === false) continue
+        if (pick === "") pick = next[k].select || next[k].name
         if (next[k].favorite === true) {
-          pick = next[k].name
+          pick = next[k].select || next[k].name
           break
         }
       }
@@ -481,12 +497,16 @@ Item {
   function patchSite(name, fields) {
     var next = []
     for (var i = 0; i < sites.length; i++) {
-      if (sites[i].name !== name) {
+      if (sites[i].name !== name || sites[i].holds === false) {
         next.push(sites[i])
         continue
       }
       var copy = {
         name: sites[i].name,
+        select: sites[i].select || sites[i].name,
+        holds: sites[i].holds !== false,
+        heldBy: sites[i].heldBy || "",
+        aliases: sites[i].aliases || [],
         park: sites[i].park,
         phpWants: sites[i].phpWants,
         nodeWants: sites[i].nodeWants || "",
@@ -611,10 +631,28 @@ Item {
   }
 
   function siteNamed(name) {
-    for (var i = 0; i < sites.length; i++) {
-      if (sites[i].name === name) return sites[i]
+    var key = String(name || "")
+    if (key === "") return null
+    var i
+    for (i = 0; i < sites.length; i++) {
+      if ((sites[i].select || sites[i].name) === key) return sites[i]
+    }
+    for (i = 0; i < sites.length; i++) {
+      if (sites[i].name === key && sites[i].holds !== false) return sites[i]
     }
     return null
+  }
+
+  function namedSite() {
+    var site = siteNamed(selectedSite)
+    if (!site || site.holds === false) return ""
+    return cleanName(site.name)
+  }
+
+  function commandSite() {
+    var site = siteNamed(selectedSite)
+    if (!site || site.holds === false || site.hidden === true || site.missing === true) return ""
+    return cleanName(site.name)
   }
 
   function setupCheckFor(name) {
@@ -778,9 +816,8 @@ Item {
   }
 
   function startDev(name) {
-    var site = scopedName()
-    if (name) site = cleanName(name)
-    if (site === "" || !beginJob("dev", site)) return
+    var site = commandSite()
+    if (site === "" || (name && cleanName(name) !== site) || !beginJob("dev", site)) return
     jobProc.command = [yardProgram(), "dev-start", site]
     jobProc.running = true
   }
@@ -950,29 +987,52 @@ Item {
     jobProc.running = true
   }
 
+  function startAliasAdd(name, alias) {
+    var site = namedSite()
+    var extra = cleanName(alias)
+    if (site === "" || cleanName(name) !== site) return
+    if (extra === "") {
+      trouble = strings.t("apps.badName")
+      notice = ""
+      return
+    }
+    if (!beginJob("alias", extra)) return
+    jobProc.command = [yardProgram(), "alias", "add", site, extra]
+    jobProc.running = true
+  }
+
+  function startAliasRemove(name, alias) {
+    var site = namedSite()
+    var extra = cleanName(alias)
+    if (site === "" || cleanName(name) !== site || extra === "") return
+    if (!beginJob("alias", extra)) return
+    jobProc.command = [yardProgram(), "alias", "remove", site, extra]
+    jobProc.running = true
+  }
+
   function startHide() {
-    var site = cleanName(selectedSite)
+    var site = namedSite()
     if (site === "" || !beginJob("hide", site)) return
     jobProc.command = [yardProgram(), "hide", site]
     jobProc.running = true
   }
 
   function startShow() {
-    var site = cleanName(selectedSite)
+    var site = namedSite()
     if (site === "" || !beginJob("show", site)) return
     jobProc.command = [yardProgram(), "show", site]
     jobProc.running = true
   }
 
   function startUnlink() {
-    var site = cleanName(selectedSite)
+    var site = namedSite()
     if (site === "" || !beginJob("unlink", site)) return
     jobProc.command = [yardProgram(), "unlink", site]
     jobProc.running = true
   }
 
   function startStar() {
-    var site = cleanName(selectedSite)
+    var site = namedSite()
     if (site === "" || !beginJob("star", site)) return
     jobProc.command = [yardProgram(), "star", site]
     jobProc.running = true
@@ -1164,6 +1224,13 @@ Item {
     if (data.action === "cli-install") {
       notice = strings.t("start.cliInstalled")
       refreshCreateInfo()
+      return
+    }
+    if (data.action === "alias-add" || data.action === "alias-remove") {
+      var aliasName = cleanName(data.alias)
+      if (data.action === "alias-add") notice = strings.t("apps.aliasAdded").arg(aliasName).arg(site)
+      else notice = strings.t("apps.aliasRemoved").arg(aliasName).arg(site)
+      refreshSites()
       return
     }
     if (data.action === "link" || data.action === "hide" || data.action === "show" || data.action === "unlink") {

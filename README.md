@@ -156,16 +156,29 @@ Cancelling the folder chooser writes nothing. Yard starts and stops the servers 
 
 ### Applications
 
-Applications scans the configured project folders. It supports favorites, filters, hiding, and removing a project from Yard without deleting its files. Each application has one status line.
+Applications scans the configured project folders. It supports favorites, filters, hiding, and removing a project from Yard without deleting its files. Each application has one status line, and a kind label.
+
+The kind says what the application is:
+
+- **Parked** — a project folder inside a project root.
+- **Linked** — a project added by its path.
+- **Missing** — a linked project whose folder is gone. Put the folder back, or remove the project from Yard.
+- **Hidden** — listed in the Hidden group.
+- **Favorite** — kept in the Favorites group.
+
+Filters for Parked, Linked, Favorites, Hidden, and Missing sit with the language filters.
 
 The inspector shows:
 
+- Path, domain, runtime, server type, port, and whether Yard owns the process.
 - Detected project type and runtimes.
 - Framework and frontend packages.
 - Database driver and local database availability.
 - Current URL and development port.
 - Setup and health status.
 - Browser, Editor, Terminal, and Folder actions.
+
+A PHP project with `public/index.php` can have aliases. An alias is another `.test` name for that same site. If another project already holds the name, Yard names the folder that holds it and does not give the name to this project. Adding an alias does not change dnsmasq and does not change the nginx name of any other site.
 
 Health states:
 
@@ -305,6 +318,8 @@ Database and search container image updates remain manual because changing them 
 ## Local `.test` domains
 
 The front door is optional and applies to PHP projects with `public/index.php`.
+
+A folder named `shop` answers at `shop.test`. Yard does not answer on a subdomain such as `api.shop.test` unless that host is added as an alias. An alias is one extra `.test` name, such as `shop-admin.test`. A name that contains a dot, such as `api.shop`, is the single host `api.shop.test`. It is not a child of `shop.test`. When two projects want the same name, the first one Yard lists keeps it. The other says which folder holds it.
 
 Install it from Settings or the terminal:
 

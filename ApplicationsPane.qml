@@ -20,8 +20,9 @@ Item {
     return host.siteNamed(host.selectedSite)
   }
   property string listLang: "all"
+  property string listKind: "all"
   readonly property bool stacked: width > 0 && width < 640
-  readonly property bool inList: current !== null && matchesLang(current) && matchesQuery(current)
+  readonly property bool inList: current !== null && matchesLang(current) && matchesKind(current) && matchesQuery(current)
   readonly property bool currentVisible: inList && current.hidden !== true && current.missing !== true
   readonly property int listedCount: favoriteSites.length + otherSites.length + hiddenSites.length
   readonly property bool needsSetup: inList && siteNeedsSetup(current)
@@ -48,6 +49,16 @@ Item {
     return siteLang(site) === listLang
   }
 
+  function matchesKind(site) {
+    if (!site || listKind === "all") return site ? true : false
+    if (listKind === "parked") return site.linked !== true && site.missing !== true
+    if (listKind === "linked") return site.linked === true
+    if (listKind === "favorite") return site.favorite === true
+    if (listKind === "hidden") return site.hidden === true
+    if (listKind === "missing") return site.missing === true
+    return true
+  }
+
   function matchesQuery(site) {
     var q = host && host.query ? String(host.query).trim().toLowerCase() : ""
     if (q === "") return true
@@ -55,13 +66,29 @@ Item {
     return name.toLowerCase().indexOf(q) >= 0
   }
 
+  function kindLabel(site) {
+    if (!site || !phrases) return ""
+    var bits = []
+    if (site.favorite === true) bits.push(phrases.t("apps.kindFavorite"))
+    if (site.hidden === true) bits.push(phrases.t("apps.kindHidden"))
+    if (site.missing === true) bits.push(phrases.t("apps.kindMissing"))
+    else if (site.linked === true) bits.push(phrases.t("apps.kindLinked"))
+    else bits.push(phrases.t("apps.kindParked"))
+    return bits.join(" · ")
+  }
+
   function listSubtitle(site) {
     var finished = host ? host.finishedSite : ""
-    return healthText(site)
+    var health = healthText(site)
+    var kind = kindLabel(site)
+    if (kind === "" || health === "") return health || kind
+    if (site && site.missing === true && site.favorite !== true && site.hidden !== true) return health
+    if (site && site.missing === true) return kind
+    return kind + " · " + health
   }
 
   function addressText(site) {
-    if (!site || !root.phrases) return ""
+    if (!site || !root.phrases || site.holds === false) return ""
     if (site.hasFront === true) return root.phrases.t("apps.url").arg(site.name)
     var port = Number(site.devPort)
     if (site.hasDev === true && port >= 1 && port <= 65535) {
@@ -75,7 +102,7 @@ Item {
     var sites = host && host.sites ? host.sites : []
     for (var i = 0; i < sites.length; i++) {
       if (sites[i].hidden === true) continue
-      if (!matchesLang(sites[i]) || !matchesQuery(sites[i])) continue
+      if (!matchesLang(sites[i]) || !matchesKind(sites[i]) || !matchesQuery(sites[i])) continue
       if (sites[i].favorite === wantFavorite) out.push(sites[i])
     }
     return out
@@ -85,7 +112,7 @@ Item {
     var out = []
     var sites = host && host.sites ? host.sites : []
     for (var i = 0; i < sites.length; i++) {
-      if (sites[i].hidden === true && matchesLang(sites[i]) && matchesQuery(sites[i])) out.push(sites[i])
+      if (sites[i].hidden === true && matchesLang(sites[i]) && matchesKind(sites[i]) && matchesQuery(sites[i])) out.push(sites[i])
     }
     return out
   }
@@ -123,7 +150,7 @@ Item {
   }
 
   function siteBrowsable(site) {
-    if (!site) return false
+    if (!site || site.holds === false) return false
     if (site.hasDev === true) return Number(site.devPort) > 0
     return Number(site.port) > 0
   }
@@ -148,6 +175,7 @@ Item {
   function healthText(site) {
     if (!site || !phrases) return ""
     var finished = host ? host.finishedSite : ""
+    if (site.holds === false) return phrases.t("apps.kindHeld")
     if (site.missing === true) return phrases.t("apps.healthMissing")
     if (finished !== "" && finished === site.name && !siteRunning(site))
       return phrases.t("apps.healthFailed")
@@ -230,6 +258,65 @@ Item {
     var leaf = site.folder && site.folder !== "" ? site.folder : site.name
     if (site.park && site.park !== "") return phrases.t("apps.path").arg(site.park).arg(leaf)
     return ""
+  }
+
+  function domainValue(site) {
+    if (!site || !phrases) return ""
+    if (site.holds === false) {
+      var holder = site.heldBy && site.heldBy !== "" ? String(site.heldBy) : site.name
+      return phrases.t("apps.heldBy").arg(site.name).arg(holder)
+    }
+    if (site.hasFront === true) return phrases.t("apps.url").arg(site.name)
+    var port = Number(site.devPort)
+    if (site.hasDev === true && port >= 1 && port <= 65535)
+      return phrases.t("apps.rustUrl").arg(String(port))
+    return phrases.t("apps.noDomain")
+  }
+
+  function runtimeValue(site) {
+    if (!site || !phrases) return ""
+    var lang = siteLang(site)
+    var key = "lang." + lang
+    var label = phrases.t(key)
+    if (!label || label === key) label = lang
+    var tools = site.tools || []
+    var version = ""
+    for (var i = 0; i < tools.length; i++) {
+      if (tools[i].id === lang && tools[i].version) version = String(tools[i].version)
+    }
+    if (version === "") return label
+    return label + " " + version
+  }
+
+  function serverValue(site) {
+    if (!site || !phrases) return ""
+    if (site.devKind === "ts") return phrases.t("apps.serverVite")
+    if (site.devKind === "gonative") return phrases.t("apps.serverGo")
+    if (site.devKind === "rustnative") return phrases.t("apps.serverRust")
+    if (site.devKind === "go" || site.devKind === "rust") return phrases.t("apps.serverLaravel")
+    if (site.hasFront === true || siteLang(site) === "php") return phrases.t("apps.serverPhp")
+    return phrases.t("apps.serverNone")
+  }
+
+  function portValue(site) {
+    if (!site || !phrases) return ""
+    var port = site.hasDev === true ? Number(site.devPort) : Number(site.port)
+    if (port >= 1 && port <= 65535) return String(port)
+    return phrases.t("apps.notListening")
+  }
+
+  function processValue(site) {
+    if (!site || !phrases) return ""
+    if (site.holds === false) return phrases.t("apps.ownsHeld")
+    if (Number(site.port) > 0 || site.devOwned === true) return phrases.t("apps.ownsYes")
+    if (siteRunning(site)) return phrases.t("apps.ownsNo")
+    return phrases.t("apps.ownsIdle")
+  }
+
+  function submitAlias() {
+    if (!host || !current || current.holds === false) return
+    host.startAliasAdd(current.name, aliasField.text)
+    if (host.busy) aliasField.text = ""
   }
 
   function submitAdd() {
@@ -441,6 +528,43 @@ Item {
           }
         }
 
+        Flow {
+          id: kindFilter
+          width: parent.width
+          spacing: Style.space(4)
+
+          Repeater {
+            model: {
+              var phrases = root.phrases
+              function label(key, fallback) {
+                var text = phrases ? phrases.t(key) : ""
+                return text && text !== key ? text : fallback
+              }
+              return [
+                { value: "all", label: label("apps.all", "All") },
+                { value: "parked", label: label("apps.filterParked", "Parked") },
+                { value: "linked", label: label("apps.filterLinked", "Linked") },
+                { value: "favorite", label: label("apps.filterFavorites", "Favorites") },
+                { value: "hidden", label: label("apps.filterHidden", "Hidden") },
+                { value: "missing", label: label("apps.filterMissing", "Missing") }
+              ]
+            }
+            delegate: Button {
+              required property var modelData
+              text: modelData.label
+              bordered: false
+              selected: root.listKind === modelData.value
+              fontSize: Style.font.bodySmall
+              onClicked: {
+                var value = modelData.value
+                if (value === "all" || value === "parked" || value === "linked"
+                    || value === "favorite" || value === "hidden" || value === "missing")
+                  root.listKind = value
+              }
+            }
+          }
+        }
+
         Column {
           width: parent.width
           spacing: Style.space(2)
@@ -544,6 +668,7 @@ Item {
 
         PlainText {
           visible: root.host && root.host.sites.length > 0 && root.listedCount === 0
+                   && root.listKind === "all"
                    && !(root.host.query && String(root.host.query).trim() !== "")
           width: parent.width
           wrapMode: Text.WordWrap
@@ -554,6 +679,17 @@ Item {
             if (!name || name === key) return ""
             return root.phrases.t("apps.noneOf").arg(name)
           }
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        PlainText {
+          visible: root.host && root.host.sites.length > 0 && root.listedCount === 0
+                   && root.listKind !== "all"
+                   && !(root.host.query && String(root.host.query).trim() !== "")
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("apps.noneFilter") : ""
           color: Qt.darker(Commons.Color.popups.text, 1.35)
           font.pixelSize: Style.font.bodySmall
         }
@@ -749,6 +885,15 @@ Item {
         }
 
         PlainText {
+          visible: root.inList && root.kindLabel(root.current) !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.kindLabel(root.current)
+          color: Qt.darker(Commons.Color.popups.text, 1.25)
+          font.pixelSize: Style.font.caption
+        }
+
+        PlainText {
           visible: root.currentVisible && root.healthText(root.current) !== ""
           text: {
             var finished = root.host ? root.host.finishedSite : ""
@@ -783,6 +928,48 @@ Item {
           font.pixelSize: Style.font.caption
         }
 
+        Column {
+          visible: root.inList
+          width: parent.width
+          spacing: Style.space(2)
+
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.domainLine").arg(root.domainValue(root.current)) : ""
+            color: root.current && root.current.holds === false ? Commons.Color.warning : Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.runtimeLine").arg(root.runtimeValue(root.current)) : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.serverLine").arg(root.serverValue(root.current)) : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.portLine").arg(root.portValue(root.current)) : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.processLine").arg(root.processValue(root.current)) : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+        }
+
         Flow {
           id: addressRow
           visible: root.currentVisible && root.addressText(root.current) !== ""
@@ -810,6 +997,85 @@ Item {
               color: Qt.darker(Commons.Color.popups.text, 1.35)
               font.pixelSize: Style.font.caption
             }
+          }
+        }
+
+        Column {
+          id: aliasColumn
+          visible: root.currentVisible && root.current && root.current.holds !== false && root.current.hasFront === true
+          width: parent.width
+          spacing: Style.space(4)
+
+          PlainText {
+            text: root.phrases ? root.phrases.t("apps.aliasTitle") : ""
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+          Repeater {
+            model: root.current && root.current.aliases ? root.current.aliases : []
+            delegate: Row {
+              required property var modelData
+              width: aliasColumn.width
+              spacing: Style.space(6)
+
+              PlainText {
+                width: parent.width - aliasRemove.implicitWidth - Style.space(6)
+                wrapMode: Text.WordWrap
+                text: {
+                  if (!root.phrases || !modelData) return ""
+                  if (modelData.heldBy && modelData.heldBy !== "")
+                    return root.phrases.t("apps.aliasHeld").arg(modelData.name).arg(modelData.heldBy)
+                  return root.phrases.t("apps.url").arg(modelData.name)
+                }
+                color: modelData && modelData.heldBy && modelData.heldBy !== ""
+                       ? Commons.Color.warning
+                       : Qt.darker(Commons.Color.popups.text, 1.25)
+                font.pixelSize: Style.font.caption
+              }
+              Button {
+                id: aliasRemove
+                text: root.phrases ? root.phrases.t("apps.aliasRemove") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy && root.current
+                onClicked: root.host.startAliasRemove(root.current.name, modelData.name)
+              }
+            }
+          }
+          Flow {
+            width: parent.width
+            spacing: Style.space(8)
+
+            TextField {
+              id: aliasField
+              width: Math.min(parent.width, Style.space(220))
+              placeholderText: root.phrases ? root.phrases.t("apps.aliasPlaceholder") : ""
+              font.pixelSize: Style.font.bodySmall
+              onAccepted: root.submitAlias()
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("apps.aliasAdd") : ""
+              bordered: false
+              selected: true
+              fontSize: Style.font.bodySmall
+              enabled: root.host && !root.host.busy && root.current
+              onClicked: root.submitAlias()
+            }
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.aliasNote") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.host && String(root.host.trouble).indexOf(".test is held by ") >= 0
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.host ? root.host.trouble : ""
+            color: Commons.Color.warning
+            font.pixelSize: Style.font.bodySmall
           }
         }
 
@@ -857,7 +1123,7 @@ Item {
 
           Button {
             id: favoriteButton
-            visible: root.inList && root.current.missing !== true
+            visible: root.inList && root.current.missing !== true && root.current.holds !== false
             width: visible ? implicitWidth : 0
             text: root.current && root.current.favorite
                   ? (root.phrases ? root.phrases.t("apps.unstar") : "")
@@ -870,7 +1136,8 @@ Item {
           }
           Button {
             id: hideButton
-            visible: root.current && (root.current.hidden === true || root.current.missing !== true)
+            visible: root.current && root.current.holds !== false
+                     && (root.current.hidden === true || root.current.missing !== true)
             width: visible ? implicitWidth : 0
             text: root.current && root.current.hidden
                   ? (root.phrases ? root.phrases.t("apps.show") : "")
@@ -882,7 +1149,7 @@ Item {
           }
           Button {
             id: unlinkButton
-            visible: root.current && root.current.linked === true
+            visible: root.current && root.current.linked === true && root.current.holds !== false
             width: visible ? implicitWidth : 0
             text: root.phrases ? root.phrases.t("apps.unlink") : ""
             bordered: false
@@ -1045,6 +1312,7 @@ Item {
 
           Button {
             visible: root.current
+                     && root.current.holds !== false
                      && !root.siteRunning(root.current)
                      && (root.current.hasFront === true || root.current.hasDev === true)
             text: root.phrases ? root.phrases.t("apps.start") : ""
@@ -1055,6 +1323,8 @@ Item {
             onClicked: root.host.startDev(root.current.name)
           }
           Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
             text: root.phrases ? root.phrases.t("apps.browser") : ""
             bordered: false
             selected: true
@@ -1063,7 +1333,7 @@ Item {
             onClicked: root.host.startOpen("browser")
           }
           Button {
-            visible: root.current && root.currentVisible
+            visible: root.current && root.currentVisible && root.current.holds !== false
                      && root.siteRunning(root.current)
                      && (root.current.devOwned === true || Number(root.current.port) > 0)
             width: visible ? implicitWidth : 0
@@ -1074,6 +1344,8 @@ Item {
             onClicked: root.host.startDevStop()
           }
           Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
             text: root.phrases ? root.phrases.t("apps.editor") : ""
             bordered: false
             enabled: root.host && !root.host.busy && root.current
@@ -1081,6 +1353,8 @@ Item {
             onClicked: root.host.startOpen("editor")
           }
           Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
             text: root.phrases ? root.phrases.t("apps.terminal") : ""
             bordered: false
             enabled: root.host && !root.host.busy && root.current
@@ -1088,6 +1362,8 @@ Item {
             onClicked: root.host.startOpen("terminal")
           }
           Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
             text: root.phrases ? root.phrases.t("apps.folder") : ""
             bordered: false
             enabled: root.host && !root.host.busy && root.current
@@ -1098,7 +1374,7 @@ Item {
 
         Column {
           id: langColumn
-          visible: root.currentVisible
+          visible: root.currentVisible && root.current.holds !== false
           width: parent.width
           spacing: Style.space(4)
           property string tool: root.siteLang(root.current)
@@ -1295,7 +1571,7 @@ Item {
     width: rowWidth
     height: Style.space(52)
 
-    readonly property bool chosen: pane.host && pane.host.selectedSite === modelData.name
+    readonly property bool chosen: pane.host && pane.host.selectedSite === (modelData.select || modelData.name)
     readonly property bool showSetup: pane.siteNeedsSetup(modelData)
     readonly property bool running: pane.siteRunning(modelData)
     opacity: modelData && modelData.hidden === true ? 0.55 : 1
@@ -1365,7 +1641,7 @@ Item {
       id: rowHit
       anchors.fill: parent
       hoverEnabled: true
-      onClicked: pane.choose(row.modelData.name)
+      onClicked: pane.choose(row.modelData.select || row.modelData.name)
     }
   }
 
