@@ -471,6 +471,7 @@ cmd_dev_start() {
   explain_site "$name"
   dir=$(site_dir "$name" || true)
   [[ -n "$dir" ]] || die "unknown project"
+  block_missing_runtime "$dir"
   kind=$(dev_kind "$dir" || true)
   if [[ -n "$kind" ]]; then
     DEV_FINISHED=0

@@ -541,6 +541,188 @@ load_site_pins() {
 }
 
 
+# A concrete version such as 18.20.0 or v18.20.0. Words such as lts are ignored.
+read_plain_version_file() {
+  local file="$1" line
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  IFS= read -r line < "$file" || true
+  line=${line//$'\r'/}
+  line=${line#"${line%%[![:space:]]*}"}
+  [[ -z "$line" || "$line" == \#* ]] && return 0
+  line=${line#v}
+  line=${line#V}
+  line=${line%%[[:space:]]*}
+  [[ "$line" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || return 0
+  printf '%s' "$line"
+}
+
+
+tool_version_name() {
+  local name
+  name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$name" in
+    nodejs|node) printf '%s\n' node ;;
+    php) printf '%s\n' php ;;
+    golang|go) printf '%s\n' go ;;
+    rust) printf '%s\n' rust ;;
+    *) return 1 ;;
+  esac
+}
+
+
+read_tool_versions() {
+  local file="$1" want="$2" line name rest ver mapped count=0
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    count=$((count + 1))
+    (( count > 80 )) && break
+    line=${line//$'\r'/}
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    name=${line%%[[:space:]]*}
+    rest=${line#"$name"}
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    ver=${rest%%[[:space:]]*}
+    ver=${ver#v}
+    ver=${ver#V}
+    mapped=$(tool_version_name "$name" || true)
+    [[ "$mapped" == "$want" ]] || continue
+    [[ "$ver" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || continue
+    printf '%s' "$ver"
+    return 0
+  done < "$file"
+}
+
+
+start_tool_for() {
+  local dir="$1" kind=""
+  kind=$(dev_kind "$dir" || true)
+  case "$kind" in
+    ts) printf '%s\n' node; return 0 ;;
+    go|gonative) printf '%s\n' go; return 0 ;;
+    rust|rustnative) printf '%s\n' rust; return 0 ;;
+  esac
+  if [[ -n "$(site_public "$dir" || true)" ]]; then
+    printf '%s\n' php
+    return 0
+  fi
+  read_site_lang "$dir"
+}
+
+
+# tool, version, file. Node reads .nvmrc, then .node-version, then .tool-versions.
+read_runtime_ask() {
+  local dir="$1" tool="" ver=""
+  tool=$(start_tool_for "$dir" || true)
+  token_ok "$tool" || return 0
+  if [[ "$tool" == "node" ]]; then
+    ver=$(read_plain_version_file "$dir/.nvmrc")
+    if [[ -n "$ver" ]]; then
+      printf '%s\t%s\tnvmrc\n' "$tool" "$ver"
+      return 0
+    fi
+    ver=$(read_plain_version_file "$dir/.node-version")
+    if [[ -n "$ver" ]]; then
+      printf '%s\t%s\tnode-version\n' "$tool" "$ver"
+      return 0
+    fi
+  fi
+  ver=$(read_tool_versions "$dir/.tool-versions" "$tool")
+  if [[ -n "$ver" ]]; then
+    printf '%s\t%s\ttool-versions\n' "$tool" "$ver"
+  fi
+}
+
+
+load_mise_ls() {
+  local mise="" raw=""
+  [[ "${MISE_LS_LOADED:-0}" == 1 ]] && return 0
+  MISE_LS_LOADED=1
+  MISE_LS_JSON='{}'
+  mise=$(mise_bin || true)
+  [[ -n "$mise" ]] || return 0
+  raw=$("$mise" ls --json 2>/dev/null || true)
+  if jq -e 'type == "object"' >/dev/null 2>&1 <<<"$raw"; then
+    MISE_LS_JSON=$raw
+  fi
+}
+
+
+version_satisfies() {
+  local want="$1" have="$2"
+  [[ "$want" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || return 1
+  [[ "$have" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || return 1
+  [[ "$have" == "$want" || "$have" == "$want".* ]]
+}
+
+
+runtime_installed() {
+  local tool="$1" want="$2" have="" mise_name=""
+  load_mise_ls
+  case "$tool" in
+    php) have=$(system_version php || true) ;;
+    node) have=$(system_version node || true) ;;
+    go) have=$(system_version go || true) ;;
+    rust) have=$(system_version rustc || true) ;;
+    *) return 1 ;;
+  esac
+  version_satisfies "$want" "$have" && return 0
+  mise_name=$(mise_id "$tool" || true)
+  [[ -n "$mise_name" ]] || return 1
+  local json="${MISE_LS_JSON:-}"
+  [[ -n "$json" ]] || json='{}'
+  while IFS= read -r have; do
+    [[ -n "$have" ]] || continue
+    version_satisfies "$want" "$have" && return 0
+  done < <(jq -r --arg tool "$mise_name" '
+    .[$tool] // [] | .[] | select(.installed == true) | .version // empty
+  ' <<<"$json")
+  return 1
+}
+
+
+runtime_block_sentence() {
+  local tool="$1" ver="$2" label=""
+  [[ "$ver" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || return 1
+  case "$tool" in
+    php) label="PHP" ;;
+    node) label="Node.js" ;;
+    go) label="Go" ;;
+    rust) label="Rust" ;;
+    *) return 1 ;;
+  esac
+  printf '%s %s is not installed.' "$label" "$ver"
+}
+
+
+block_missing_runtime() {
+  local dir="$1" tool="" ver="" pin="" line="" sentence=""
+  tool=$(start_tool_for "$dir" || true)
+  token_ok "$tool" || return 0
+  load_site_pins "$dir"
+  pin=${SITE_PINS[$tool]:-}
+  if [[ -n "$pin" ]] && ! runtime_installed "$tool" "$pin"; then
+    sentence=$(runtime_block_sentence "$tool" "$pin" || true)
+    if [[ -n "$sentence" ]]; then
+      die "$sentence"
+    fi
+  fi
+  line=$(read_runtime_ask "$dir" || true)
+  if [[ -z "$line" ]]; then
+    return 0
+  fi
+  IFS=$'\t' read -r tool ver _ <<<"$line"
+  if runtime_installed "$tool" "$ver"; then
+    return 0
+  fi
+  sentence=$(runtime_block_sentence "$tool" "$ver" || true)
+  if [[ -n "$sentence" ]]; then
+    die "$sentence"
+  fi
+  return 0
+}
+
+
 constraint_ok() {
   printf '%s' "$1" | grep -Eq '^[0-9.^| >=<~*xX-]{1,40}$'
 }
@@ -789,6 +971,8 @@ cmd_sites() {
   local dir linked missing hidden holds holder folder="" show_path="" lang="php" rust_wants="" stack_json="[]" heard=""
   local sys_php="" sys_node="" sys_go="" sys_rust="" global_current="" tool_lines="" ckey="" ctool="" cver=""
   local select_key="" held_by="" alias_json="[]" select_n=2 row_name row_dir row_holds
+  local ask_tool="" ask_ver="" ask_file="" ask_line="" start_tool="" ask_pin=""
+  local ask_installed=true
   local -a objects=()
   local -A favs=()
   local -A current_ver=()
@@ -851,6 +1035,10 @@ cmd_sites() {
     php_wants=""
     node_wants=""
     nvmrc=""
+    ask_tool=""
+    ask_ver=""
+    ask_file=""
+    ask_installed=true
     lang="php"
     rust_wants=""
     stack_json="[]"
@@ -887,12 +1075,7 @@ cmd_sites() {
         node_wants=$(jq -r '.engines.node // empty' "$dir/package.json" 2>/dev/null || true)
         constraint_ok "$node_wants" || node_wants=""
       fi
-      nvmrc=""
-      if [[ -f "$dir/.nvmrc" ]]; then
-        IFS= read -r nvmrc < "$dir/.nvmrc" || true
-        nvmrc=${nvmrc//$'\r'/}
-        version_ok "$nvmrc" || nvmrc=""
-      fi
+      nvmrc=$(read_plain_version_file "$dir/.nvmrc")
       lang=$(read_site_lang "$dir")
       case "$lang" in
         php|node|go|rust) ;;
@@ -967,6 +1150,39 @@ cmd_sites() {
         tools_json="[]"
       fi
       [[ "$tools_json" == \[*\] ]] || tools_json="[]"
+      start_tool=$(start_tool_for "$dir" || true)
+      if token_ok "$start_tool"; then
+        ask_pin=${SITE_PINS[$start_tool]:-}
+        if [[ -n "$ask_pin" ]] && ! runtime_installed "$start_tool" "$ask_pin"; then
+          if runtime_block_sentence "$start_tool" "$ask_pin" >/dev/null; then
+            ask_tool=$start_tool
+            ask_ver=$ask_pin
+            ask_file="pin"
+            ask_installed=false
+          fi
+        fi
+      fi
+      if [[ -z "$ask_file" ]]; then
+        ask_line=$(read_runtime_ask "$dir" || true)
+        if [[ -n "$ask_line" ]]; then
+          IFS=$'\t' read -r ask_tool ask_ver ask_file <<<"$ask_line"
+          if runtime_installed "$ask_tool" "$ask_ver"; then
+            ask_installed=true
+          else
+            ask_installed=false
+          fi
+        fi
+      fi
+      case "$ask_file" in
+        nvmrc|node-version|tool-versions|pin) ;;
+        *) ask_file="" ;;
+      esac
+      if [[ ! "$ask_ver" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || ! token_ok "$ask_tool" || [[ -z "$ask_file" ]]; then
+        ask_tool=""
+        ask_ver=""
+        ask_file=""
+        ask_installed=true
+      fi
       if [[ "$linked" == "1" ]]; then
         park_name=$(park_label "$dir" || true)
         if [[ -n "$park_name" ]]; then
@@ -1017,6 +1233,10 @@ cmd_sites() {
         --arg nodeWants "$node_wants" \
         --arg phpServing "$php_serving" \
         --arg nvmrc "$nvmrc" \
+        --arg askTool "$ask_tool" \
+        --arg askVersion "$ask_ver" \
+        --arg askFile "$ask_file" \
+        --argjson askInstalled "$([[ $ask_installed == true ]] && echo true || echo false)" \
         --arg lang "$lang" \
         --arg rustWants "$rust_wants" \
         --argjson stack "$stack_json" \
@@ -1049,7 +1269,7 @@ cmd_sites() {
         --argjson holds "$([[ $holds == "1" ]] && echo true || echo false)" \
         --arg heldBy "$held_by" \
         --argjson aliases "$alias_json" \
-         '{name:$name, select:$select, holds:$holds, heldBy:$heldBy, aliases:$aliases, park:$park, phpWants:$phpWants, nodeWants:$nodeWants, phpServing:$phpServing, nvmrc:$nvmrc, lang:$lang, rustWants:$rustWants, stack:$stack, setupComposer:$setupComposer, setupPackage:$setupPackage, setupMissing:$setupMissing, setupNpm:$setupNpm, setupBuild:$setupBuild, dbDriver:$dbDriver, dbConfigured:$dbConfigured, dbLocal:$dbLocal, dbPort:$dbPort, dbPortOpen:$dbPortOpen, tools:$tools, favorite:$favorite, hasArtisan:$hasArtisan, hasFront:$hasFront, hasDev:$hasDev, devPort:$devPort, devOwned:$devOwned, devKind:$devKind, devWildcard:$devWildcard, port:$port, path:$path, folder:$folder, linked:$linked, hidden:$hidden, missing:$missing}')
+         '{name:$name, select:$select, holds:$holds, heldBy:$heldBy, aliases:$aliases, park:$park, phpWants:$phpWants, nodeWants:$nodeWants, phpServing:$phpServing, nvmrc:$nvmrc, askTool:$askTool, askVersion:$askVersion, askFile:$askFile, askInstalled:$askInstalled, lang:$lang, rustWants:$rustWants, stack:$stack, setupComposer:$setupComposer, setupPackage:$setupPackage, setupMissing:$setupMissing, setupNpm:$setupNpm, setupBuild:$setupBuild, dbDriver:$dbDriver, dbConfigured:$dbConfigured, dbLocal:$dbLocal, dbPort:$dbPort, dbPortOpen:$dbPortOpen, tools:$tools, favorite:$favorite, hasArtisan:$hasArtisan, hasFront:$hasFront, hasDev:$hasDev, devPort:$devPort, devOwned:$devOwned, devKind:$devKind, devWildcard:$devWildcard, port:$port, path:$path, folder:$folder, linked:$linked, hidden:$hidden, missing:$missing}')
     objects+=("$obj")
     count=$((count + 1))
   done < <(scan_site_rows)

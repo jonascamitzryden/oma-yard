@@ -273,6 +273,24 @@ Item {
     return phrases.t("apps.noDomain")
   }
 
+  function runtimeSourceWord(site) {
+    if (!site || !phrases) return ""
+    var lang = siteLang(site)
+    var tools = site.tools || []
+    var from = ""
+    for (var i = 0; i < tools.length; i++) {
+      if (tools[i].id === lang) from = String(tools[i].from || "")
+    }
+    var key = ""
+    if (from === "project") key = "apps.sourceProject"
+    else if (from === "global") key = "apps.sourceGlobal"
+    else if (from === "system") key = "apps.sourceSystem"
+    if (key === "") return ""
+    var word = phrases.t(key)
+    if (!word || word === key) return ""
+    return word
+  }
+
   function runtimeValue(site) {
     if (!site || !phrases) return ""
     var lang = siteLang(site)
@@ -285,7 +303,21 @@ Item {
       if (tools[i].id === lang && tools[i].version) version = String(tools[i].version)
     }
     if (version === "") return label
-    return label + " " + version
+    var source = runtimeSourceWord(site)
+    if (source === "") return label + " " + version
+    return label + " " + version + " · " + source
+  }
+
+  function runtimeMissing(site) {
+    if (!site || !phrases) return ""
+    if (site.askInstalled !== false) return ""
+    var version = String(site.askVersion || "")
+    if (version === "") return ""
+    var tool = String(site.askTool || "")
+    var key = "lang." + tool
+    var label = phrases.t(key)
+    if (!label || label === key) return ""
+    return phrases.t("apps.notInstalled").arg(label).arg(version)
   }
 
   function serverValue(site) {
@@ -948,6 +980,14 @@ Item {
             font.pixelSize: Style.font.caption
           }
           PlainText {
+            visible: root.runtimeMissing(root.current) !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.runtimeMissing(root.current)
+            color: Commons.Color.warning
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
             width: parent.width
             wrapMode: Text.WordWrap
             text: root.phrases ? root.phrases.t("apps.serverLine").arg(root.serverValue(root.current)) : ""
@@ -1318,7 +1358,7 @@ Item {
             text: root.phrases ? root.phrases.t("apps.start") : ""
             bordered: false
             selected: true
-            enabled: root.host && !root.host.busy
+            enabled: root.host && !root.host.busy && root.runtimeMissing(root.current) === ""
             fontSize: Style.font.bodySmall
             onClicked: root.host.startDev(root.current.name)
           }
@@ -1452,6 +1492,26 @@ Item {
             width: parent.width
             wrapMode: Text.WordWrap
             text: root.current && root.phrases ? root.phrases.t("card.nvmrc").arg(root.current.nvmrc) : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.current && root.current.askFile === "node-version"
+                     && root.current.askVersion !== ""
+                     && langColumn.tool === root.current.askTool
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.current && root.phrases ? root.phrases.t("card.nodeVersion").arg(root.current.askVersion) : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.current && root.current.askFile === "tool-versions"
+                     && root.current.askVersion !== ""
+                     && langColumn.tool === root.current.askTool
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.current && root.phrases ? root.phrases.t("card.toolVersions").arg(root.current.askVersion) : ""
             color: Qt.darker(Commons.Color.popups.text, 1.35)
             font.pixelSize: Style.font.caption
           }

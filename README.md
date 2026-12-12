@@ -170,7 +170,7 @@ Filters for Parked, Linked, Favorites, Hidden, and Missing sit with the language
 
 The inspector shows:
 
-- Path, domain, runtime, server type, port, and whether Yard owns the process.
+- Path, domain, runtime, server type, port, and whether Yard owns the process. The runtime line names where that version comes from: a project pin, the global pin, or the system.
 - Detected project type and runtimes.
 - Framework and frontend packages.
 - Database driver and local database availability.
@@ -263,6 +263,8 @@ Lang manages runtime versions through mise:
 Supported runtime catalog: PHP, Node.js, Go, Rust, Python, Ruby, Java, Elixir, Bun, Deno, Zig, .NET, Clojure, Scala, Vue CLI, and React CLI. Vue CLI and React CLI are installed with mise like the other languages. System-installed versions are shown when mise does not manage them.
 
 Using a Node.js version for a project also writes `.nvmrc`. Open a new terminal after switching versions so the change takes effect.
+
+Yard uses a project pin from `mise.toml` when the project has one, then the global mise pin, then the system version. It also reads `.nvmrc`, `.node-version`, and `.tool-versions` when they name a version made of numbers, such as `18.20.0` or `v18.20.0`. For Node.js, `.nvmrc` is read before `.node-version`, and `.tool-versions` is used when neither names a version. If the version the project asks for is not installed, Applications says so and Start stays off. Pin, Same as every terminal, Install, Remove, and Update keep writing the mise pin. Choosing a Node.js version for a project still writes `.nvmrc`. Yard does not write `.node-version` or `.tool-versions`.
 
 ### PHP
 

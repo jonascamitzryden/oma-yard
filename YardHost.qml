@@ -147,6 +147,19 @@ Item {
     return commandSite()
   }
 
+  function cleanAskTool(value) {
+    var text = cleanId(value)
+    if (text === "php" || text === "node" || text === "go" || text === "rust") return text
+    return ""
+  }
+
+  function cleanAskFile(value) {
+    var text = String(value || "")
+    if (text === "nvmrc" || text === "node-version" || text === "tool-versions" || text === "pin")
+      return text
+    return ""
+  }
+
   function cleanConstraint(value) {
     var text = String(value || "")
     return /^[0-9.^| >=<~*xX-]{1,40}$/.test(text) ? text : ""
@@ -236,6 +249,8 @@ Item {
   function retypeError(value) {
     var text = String(value || "")
     if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.test is held by \/[A-Za-z0-9._+/-]+$/.test(text))
+      return true
+    if (/^(PHP|Node\.js|Go|Rust) [0-9]+(\.[0-9]+){0,3} is not installed\.$/.test(text))
       return true
     switch (text) {
       case "invalid name":
@@ -442,6 +457,10 @@ Item {
         nodeWants: cleanConstraint(item.nodeWants),
         phpServing: cleanVersion(item.phpServing),
         nvmrc: cleanVersion(item.nvmrc),
+        askTool: cleanAskTool(item.askTool),
+        askVersion: cleanVersion(item.askVersion),
+        askFile: cleanAskFile(item.askFile),
+        askInstalled: item.askInstalled !== false,
         lang: cleanLang(item.lang),
         rustWants: cleanVersion(item.rustWants),
         stack: cleanStack(item.stack),
@@ -512,6 +531,10 @@ Item {
         nodeWants: sites[i].nodeWants || "",
         phpServing: cleanVersion(sites[i].phpServing),
         nvmrc: sites[i].nvmrc,
+        askTool: sites[i].askTool || "",
+        askVersion: sites[i].askVersion || "",
+        askFile: sites[i].askFile || "",
+        askInstalled: sites[i].askInstalled !== false,
         lang: cleanLang(sites[i].lang),
         rustWants: cleanVersion(sites[i].rustWants),
         stack: sites[i].stack || [],
