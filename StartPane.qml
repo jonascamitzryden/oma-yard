@@ -485,6 +485,15 @@ Item {
         }
 
         Button {
+          visible: root.host && root.host.busyKind === "create"
+          text: root.phrases ? root.phrases.t("start.cancel") : ""
+          bordered: false
+          fontSize: Style.font.bodySmall
+          enabled: root.host && !root.host.previewMode
+          onClicked: root.host.cancelCreate()
+        }
+
+        Button {
           visible: root.host && root.host.createInfoReady && root.host.createCli === false
                    && root.selectedRecipe() && root.selectedRecipe().needsCli === true
           width: visible ? implicitWidth : 0

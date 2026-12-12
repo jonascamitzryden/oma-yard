@@ -20,5 +20,26 @@ jobs:
         run: |
           jq -e . manifest.json >/dev/null
           jq -e . i18n/en.json >/dev/null
+      - name: Validate Omarchy plugin manifest
+        run: |
+          if command -v omarchy >/dev/null 2>&1; then
+            omarchy plugin validate .
+          else
+            echo "omarchy unavailable; plugin validation is a desktop release gate"
+          fi
+      - name: Lint QML
+        run: |
+          if command -v qmllint >/dev/null 2>&1 && [[ -f /usr/share/omarchy/shell/Commons/Style.qml ]]; then
+            qmllint -I /usr/share/omarchy/shell ./*.qml
+          else
+            echo "Omarchy QML runtime unavailable; QML lint is a desktop release gate"
+          fi
+      - name: Run offscreen UI smoke
+        run: |
+          if command -v quickshell >/dev/null 2>&1 && [[ -f /usr/share/omarchy/shell/Commons/Style.qml ]]; then
+            bash tests/ui-smoke
+          else
+            echo "Quickshell/Omarchy unavailable; UI smoke is a desktop release gate"
+          fi
       - name: Check patch whitespace
         run: git diff --check

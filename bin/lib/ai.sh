@@ -70,13 +70,12 @@ ai_preview_object() {
   fi
   jq -cn \
     --arg name "$site" \
-    --arg path "$dir" \
     --arg php "$php" \
     --arg dev "$dev" \
     --argjson entries "$entries" \
     --argjson excluded "$excluded" \
     --argjson omitted "$omitted" \
-    '{name:$name, path:$path, php:$php, devScript:$dev, entries:$entries, excluded:$excluded, omitted:$omitted}'
+    '{name:$name, php:$php, devScript:$dev, entries:$entries, excluded:$excluded, omitted:$omitted}'
 }
 
 ai_conversation_file() {

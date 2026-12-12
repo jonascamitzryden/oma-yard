@@ -31,5 +31,33 @@ fi
 printf '# ui-smoke: bash tests/ui-smoke opens and closes the window offscreen, checks Left and Right, Up and Down, a failed-start recovery line, narrow and wide layout, English, Arabic, and Danish, and three theme accents. It does not restart the running desktop session.\n'
 
 cd "$repo"
+
+if command -v omarchy >/dev/null 2>&1; then
+  omarchy plugin validate .
+  printf '# plugin validation: passed\n'
+else
+  printf '# skipped plugin validation: omarchy is not installed on this runner\n'
+fi
+
+if command -v qmllint >/dev/null 2>&1 && [[ -f /usr/share/omarchy/shell/Commons/Style.qml ]]; then
+  qmllint -I /usr/share/omarchy/shell ./*.qml
+  printf '# QML lint: passed\n'
+else
+  printf '# skipped QML lint: Omarchy QML runtime is not installed on this runner\n'
+fi
+
+if command -v quickshell >/dev/null 2>&1 && [[ -f /usr/share/omarchy/shell/Commons/Style.qml ]]; then
+  bash tests/ui-smoke
+  printf '# UI smoke: passed\n'
+else
+  printf '# skipped UI smoke: Quickshell/Omarchy is not installed on this runner\n'
+fi
+
+git diff --check
+printf '# whitespace: passed\n'
+
+printf '# discovery benchmark:\n'
+bash tests/benchmark-sites
+
 unset YARD_TEST_GROUPS
 bash tests/run

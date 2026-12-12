@@ -717,7 +717,7 @@ cmd_create() {
 
 cmd_create_status() {
   [[ $# -eq 0 ]] || die "usage: yard create-status"
-  local state job kind="" name="" result reading ok_flag error site
+  local state job kind="" name="" result reading ok_flag error site phase
   state=$(state_path || true)
   if [[ -z "$state" ]]; then
     jq -cn '{ok:true, action:"create-status", phase:"idle"}'
@@ -728,24 +728,30 @@ cmd_create_status() {
     reading="$state/create/result.reading"
     mv "$result" "$reading" 2>/dev/null || reading=""
     if [[ -n "$reading" && -f "$reading" ]]; then
-      site=$(jq -r '.site // ""' "$reading" 2>/dev/null || true)
-      kind=$(jq -r '.kind // ""' "$reading" 2>/dev/null || true)
-      ok_flag=$(jq -r '.ok // false' "$reading" 2>/dev/null || true)
-      error=$(jq -r '.error // ""' "$reading" 2>/dev/null || true)
-      rm -f "$state/create/pid"
-      mv "$reading" "$state/create/result.seen" 2>/dev/null || rm -f "$reading"
+       site=$(jq -r '.site // ""' "$reading" 2>/dev/null || true)
+       kind=$(jq -r '.kind // ""' "$reading" 2>/dev/null || true)
+       ok_flag=$(jq -r '.ok // false' "$reading" 2>/dev/null || true)
+       phase=$(jq -r '.phase // ""' "$reading" 2>/dev/null || true)
+       error=$(jq -r '.error // ""' "$reading" 2>/dev/null || true)
+       rm -f "$state/create/pid"
+       mv "$reading" "$state/create/result.seen" 2>/dev/null || rm -f "$reading"
       if create_name_ok "$site" && create_kind_ok "$kind" && [[ "$ok_flag" == "true" ]]; then
-        jq -cn --arg site "$site" --arg kind "$kind" \
-          '{ok:true, action:"create-status", phase:"done", site:$site, kind:$kind}'
-        return 0
-      fi
-      if create_name_ok "$site" && create_kind_ok "$kind"; then
-        error=$(sanitize "$error")
-        [[ "$error" != *APP_KEY* ]] || error="the installer failed"
-        [[ -n "$error" ]] || error="the installer failed"
-        jq -cn --arg site "$site" --arg kind "$kind" --arg error "$error" \
-          '{ok:false, action:"create-status", phase:"failed", site:$site, kind:$kind, error:$error}'
-        return 0
+         jq -cn --arg site "$site" --arg kind "$kind" \
+           '{ok:true, action:"create-status", phase:"done", site:$site, kind:$kind}'
+         return 0
+       fi
+       if create_name_ok "$site" && create_kind_ok "$kind"; then
+         error=$(sanitize "$error")
+         [[ "$error" != *APP_KEY* ]] || error="the installer failed"
+         [[ -n "$error" ]] || error="the installer failed"
+         if [[ "$phase" == cancelled ]]; then
+           jq -cn --arg site "$site" --arg kind "$kind" --arg error "$error" \
+             '{ok:true, action:"create-status", phase:"cancelled", site:$site, kind:$kind, error:$error}'
+           return 0
+         fi
+         jq -cn --arg site "$site" --arg kind "$kind" --arg error "$error" \
+           '{ok:false, action:"create-status", phase:"failed", site:$site, kind:$kind, error:$error}'
+         return 0
       fi
     fi
   fi
@@ -763,6 +769,36 @@ cmd_create_status() {
     fi
   fi
   jq -cn '{ok:true, action:"create-status", phase:"idle"}'
+}
+
+
+cmd_create_cancel() {
+  [[ $# -eq 0 ]] || die "usage: yard create-cancel"
+  local state job kind="" name="" pid result
+  state=$(state_path || true)
+  [[ -n "$state" ]] || die "no project creation is running"
+  job="$state/create/job"
+  result="$state/create/result"
+  [[ -f "$job" && ! -L "$job" ]] || die "no project creation is running"
+  IFS=$'\t' read -r kind name < "$job" || true
+  kind=${kind//$'\r'/}
+  name=${name//$'\r'/}
+  create_kind_ok "$kind" || die "no project creation is running"
+  create_name_ok "$name" || die "no project creation is running"
+  create_running || die "no project creation is running"
+  IFS= read -r pid < "$state/create/pid" || die "no project creation is running"
+  [[ "$pid" =~ ^[0-9]+$ ]] || die "no project creation is running"
+  kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  sleep 0.2
+  kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  umask 077
+  jq -cn --arg site "$name" --arg kind "$kind" \
+    '{ok:false, action:"create", phase:"cancelled", site:$site, kind:$kind, error:"creation cancelled"}' > "$result"
+  chmod 600 "$result" || true
+  rm -f "$state/create/pid"
+  jq -cn --arg site "$name" --arg kind "$kind" \
+    '{ok:true, action:"create-cancel", phase:"cancelled", site:$site, kind:$kind}'
 }
 
 

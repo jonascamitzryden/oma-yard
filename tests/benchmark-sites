@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Local performance probe for project discovery. This is intentionally opt-in:
+# it creates only disposable fixtures and never touches the user's Yard state.
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+root=$(mktemp -d /tmp/yard-benchmark.XXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+
+export HOME="$root/home"
+export XDG_CONFIG_HOME="$root/config"
+export XDG_STATE_HOME="$root/state"
+export YARD_STATE="$root/state/yard"
+export YARD_PROJECTS="$root/projects"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/omarchy" "$YARD_PROJECTS"
+
+printf '%s\n' '{"version":1,"projectRoots":["'"$YARD_PROJECTS"'"],"defaultProjectRoot":"'"$YARD_PROJECTS"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' \
+  > "$XDG_CONFIG_HOME/omarchy/yard.json"
+
+yard="$repo/bin/yard"
+
+printf '# Yard discovery benchmark\n'
+printf '# fixture root: disposable\n'
+printf '%-8s %s\n' projects seconds
+
+for count in 1 10 40 100; do
+  rm -rf -- "$YARD_PROJECTS"/*
+  for ((i = 1; i <= count; i++)); do
+    dir="$YARD_PROJECTS/app-$i"
+    mkdir -p "$dir/node_modules"
+    printf '%s\n' '{"name":"fixture","scripts":{"dev":"vite"},"devDependencies":{"vite":"^6.0.0"}}' \
+      > "$dir/package.json"
+  done
+  start=$(date +%s%N)
+  "$yard" sites --json >/dev/null
+  end=$(date +%s%N)
+  awk -v count="$count" -v elapsed="$((end - start))" \
+    'BEGIN { printf "%-8s %.3f\n", count, elapsed / 1000000000 }'
+done

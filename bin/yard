@@ -41,7 +41,9 @@ label_ok() {
 }
 
 path_ok() {
-  [[ "$1" =~ ^/[A-Za-z0-9._+/-]+$ && "$1" != *..* ]]
+  [[ "$1" == /* && "$1" != *..* ]] || return 1
+  [[ "$1" != *$'\n'* && "$1" != *$'\r'* && "$1" != *$'\t'* \
+     && "$1" != *$'\v'* && "$1" != *$'\f'* && "$1" != *$'\177'* ]]
 }
 
 bin_name_ok() {
@@ -412,23 +414,45 @@ terminal_bin() {
   case "$choice" in
     system) [[ -x /usr/bin/xdg-terminal-exec ]] && printf '%s\n' /usr/bin/xdg-terminal-exec ;;
     foot) [[ -x /usr/bin/foot ]] && printf '%s\n' /usr/bin/foot ;;
+    ghostty) [[ -x /usr/bin/ghostty ]] && printf '%s\n' /usr/bin/ghostty ;;
+    kitty) [[ -x /usr/bin/kitty ]] && printf '%s\n' /usr/bin/kitty ;;
+    alacritty) [[ -x /usr/bin/alacritty ]] && printf '%s\n' /usr/bin/alacritty ;;
     *) return 1 ;;
   esac
 }
 
 terminal_id_ok() {
-  [[ "$1" == system || "$1" == foot ]]
+  [[ "$1" == system || "$1" == foot || "$1" == ghostty || "$1" == kitty || "$1" == alacritty ]]
 }
 
 cmd_terminal_options() {
-  local selected settings foot_available=false system_available=false
+  local selected settings default_terminal system_available=false foot_available=false
+  local ghostty_available=false kitty_available=false alacritty_available=false
   settings=$(settings_load) || die "Yard settings are invalid; no changes were made"
   selected=$(jq -r '.terminal // "system"' <<<"$settings")
+  default_terminal="unknown"
+  if [[ -x /usr/bin/omarchy-default-terminal ]]; then
+    default_terminal=$(/usr/bin/omarchy-default-terminal 2>/dev/null || true)
+    [[ "$default_terminal" == foot || "$default_terminal" == ghostty
+       || "$default_terminal" == kitty || "$default_terminal" == alacritty ]] || default_terminal=unknown
+  fi
   [[ -x /usr/bin/xdg-terminal-exec ]] && system_available=true
   [[ -x /usr/bin/foot ]] && foot_available=true
-  jq -cn --arg selected "$selected" --argjson systemAvailable "$system_available" --argjson footAvailable "$foot_available" \
-    '{ok:true, action:"terminal-options", selected:$selected,
-      options:[{id:"system",available:$systemAvailable},{id:"foot",available:$footAvailable}]}'
+  [[ -x /usr/bin/ghostty ]] && ghostty_available=true
+  [[ -x /usr/bin/kitty ]] && kitty_available=true
+  [[ -x /usr/bin/alacritty ]] && alacritty_available=true
+  jq -cn --arg selected "$selected" --arg defaultTerminal "$default_terminal" \
+    --argjson systemAvailable "$system_available" --argjson footAvailable "$foot_available" \
+    --argjson ghosttyAvailable "$ghostty_available" --argjson kittyAvailable "$kitty_available" \
+    --argjson alacrittyAvailable "$alacritty_available" \
+    '{ok:true, action:"terminal-options", selected:$selected, defaultTerminal:$defaultTerminal,
+      options:[
+        {id:"system",available:$systemAvailable},
+        {id:"foot",available:$footAvailable},
+        {id:"ghostty",available:$ghosttyAvailable},
+        {id:"kitty",available:$kittyAvailable},
+        {id:"alacritty",available:$alacrittyAvailable}
+      ]}'
 }
 
 # Foot exits 1 when its window is closed. Wait for the process to stay up,
@@ -437,14 +461,30 @@ launch_terminal() {
   local bin="$1" dir="$2" marker pid i
   local -a terminal_args=()
   shift 2
-  if [[ "$bin" == /usr/bin/foot ]]; then
-    terminal_args=("--working-directory=$dir")
-  else
-    terminal_args=("--dir=$dir")
-  fi
-  if (($#)); then
-    terminal_args+=(--hold -- "$@")
-  fi
+  case "$bin" in
+    /usr/bin/foot)
+      terminal_args=("--working-directory=$dir")
+      (($#)) && terminal_args+=(--hold -- "$@")
+      ;;
+    /usr/bin/ghostty)
+      terminal_args=("--working-directory=$dir")
+      if (($#)); then
+        terminal_args+=(-e bash -c 'status=0; "$@" || status=$?; printf "\nPress Enter to close this terminal."; read -r; exit "$status"' bash "$@")
+      fi
+      ;;
+    /usr/bin/kitty)
+      terminal_args=("--directory=$dir")
+      (($#)) && terminal_args+=(--hold -- "$@")
+      ;;
+    /usr/bin/alacritty)
+      terminal_args=("--working-directory" "$dir")
+      (($#)) && terminal_args+=(--hold -e "$@")
+      ;;
+    *)
+      terminal_args=("--dir=$dir")
+      (($#)) && terminal_args+=(--hold -- "$@")
+      ;;
+  esac
   marker=$(mktemp) || return 1
   setsid --fork -- bash -c 'printf "%s\n" "$$" >"$1" || exit 1; shift; exec "$@"' \
     bash "$marker" "$bin" "${terminal_args[@]}" </dev/null >/dev/null 2>&1 || {
@@ -472,14 +512,28 @@ launch_terminal_closing() {
   local bin="$1" dir="$2" marker pid i
   local -a terminal_args=()
   shift 2
-  if [[ "$bin" == /usr/bin/foot ]]; then
-    terminal_args=("--working-directory=$dir")
-  else
-    terminal_args=("--dir=$dir")
-  fi
-  if (($#)); then
-    terminal_args+=(-- "$@")
-  fi
+  case "$bin" in
+    /usr/bin/foot)
+      terminal_args=("--working-directory=$dir")
+      (($#)) && terminal_args+=(-- "$@")
+      ;;
+    /usr/bin/ghostty)
+      terminal_args=("--working-directory=$dir")
+      (($#)) && terminal_args+=(-e "$@")
+      ;;
+    /usr/bin/kitty)
+      terminal_args=("--directory=$dir")
+      (($#)) && terminal_args+=(-- "$@")
+      ;;
+    /usr/bin/alacritty)
+      terminal_args=("--working-directory" "$dir")
+      (($#)) && terminal_args+=(-e "$@")
+      ;;
+    *)
+      terminal_args=("--dir=$dir")
+      (($#)) && terminal_args+=(-- "$@")
+      ;;
+  esac
   marker=$(mktemp) || return 1
   setsid --fork -- bash -c 'printf "%s\n" "$$" >"$1" || exit 1; shift; exec "$@"' \
     bash "$marker" "$bin" "${terminal_args[@]}" </dev/null >/dev/null 2>&1 || {
@@ -640,7 +694,7 @@ release_fetch() {
       https://api.github.com/repos/laravel/cli-releases/releases/latest|https://api.github.com/repos/axllent/mailpit/releases/latest)
         base="release.json"
         ;;
-      https://api.github.com/repos/jonascamitzryden/oma-yard/releases)
+      https://api.github.com/repos/jonascamitzryden/oma-yard/releases|https://api.github.com/repos/jonascamitzryden/oma-yard/releases?per_page=100)
         base="yard-releases.json"
         ;;
       https://github.com/laravel/cli-releases/releases/download/*|https://github.com/axllent/mailpit/releases/download/*)
@@ -888,6 +942,7 @@ case "$command_name" in
   create) cmd_create "$@" ;;
   create-run) cmd_create_run "$@" ;;
   create-status) cmd_create_status "$@" ;;
+  create-cancel) cmd_create_cancel "$@" ;;
   create-info) cmd_create_info "$@" ;;
   cli-install) cmd_cli_install "$@" ;;
   notify) cmd_notify "$@" ;;

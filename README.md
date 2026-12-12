@@ -19,7 +19,7 @@ Yard is currently in the beta channel. See the [GitHub Releases](https://github.
 - Optionally serves PHP projects through local `.test` domains.
 - Shows new project installs in the selected terminal by default; the terminal closes when creation finishes, and the output remains in Yard's log.
 - Checks Yard, mise-managed runtime, Laravel CLI, and Mailpit releases without installing anything automatically.
-- Can store a project name and an expiration when sharing is turned on. Sharing is off by default and does not open a tunnel.
+- Can store a local share record containing a project name and expiration. It is off by default and does not open a tunnel.
 - Settings can list Yard's own files and remove them after a second confirmation. Project folders stay. Service data stays unless that deletion is chosen separately.
 
 Yard is a general local development workspace manager. Laravel is one supported ecosystem, not a requirement for using the plugin.
@@ -55,7 +55,7 @@ TypeScript, React, and Vue projects are Vite applications. TypeScript uses the `
 - Start and Stop cover PHP projects with `public/index.php`, Laravel for Go and Rust, Vite TypeScript, React, and Vue, and Go and Rust programs. Projects without a known safe run recipe stay Terminal-only.
 - A native program that never listens on a local port can run, but it has no Browser URL.
 - Projects with recognizable files but without one of Yard's supported layouts or run recipes can appear in Applications while remaining Terminal-only.
-- Sharing does not make a project, a preview, or a development service reachable. Yard does not start a tunnel or a sharing service.
+- Local share records do not make a project, a preview, or a development service reachable. Yard does not start a tunnel or a sharing service.
 - Runtime update checks cover mise-managed PHP, Node.js, Go, and Rust. Database and search container images are not checked automatically.
 
 ## Requirements
@@ -111,16 +111,16 @@ The window has these sections:
 - **Services** — install and manage local services.
 - **PHP** — configure PHP settings per installed version.
 - **Lang** — install and select runtimes through mise.
-- **Settings** — project folders, the terminal, `.test` domains, update checks, the optional project summary, sharing, and removal.
+- **Settings** — project folders, the terminal, `.test` domains, update checks, the optional project summary, local share records, and removal.
 
 ### First launch
 
 1. Open Yard from the bar icon or from the app launcher as **Omarchy Yard**.
 2. Open **Settings** and check the project folders. New installs scan `~/Projects` and `~/Work`. The default folder is where new projects are created. Removing a folder from this list does not delete it.
-3. Leave the terminal on **System default** unless you want new project installs to open in Foot. New installs are shown in a terminal, and that terminal closes when creation finishes.
+3. Leave the terminal on **Omarchy default** unless you want new project installs to open in a specific installed terminal. New installs are shown in a terminal, and that terminal closes when creation finishes.
 4. Open **Start**, choose a template, read its requirements, and name the project. Create it. Composer, npm, Cargo, or Go may download packages as your user.
 5. Open **Applications**. The Doctor sits above the project details. Follow it when a runtime or a folder is missing. Use **Start**, then **Browser** when the project is running. **Terminal** opens in the project folder.
-6. Sharing stays off. Removal stays behind a preview and a second confirmation. Neither one runs during this walkthrough.
+6. Local share records stay off. Removal stays behind a preview and a second confirmation. Neither one runs during this walkthrough.
 
 ### Start
 
@@ -153,6 +153,11 @@ Templates:
 Project names start with a letter and may contain letters, numbers, and dashes.
 
 During creation, Yard downloads the framework scaffold. Composer, npm, Cargo, and Go commands may run package installers and build steps as your user. The Laravel CLI can be installed from Start when a template needs it.
+
+The visible install terminal closes when creation finishes successfully. You can
+cancel a running creation from Start; Yard stops only the process group it
+started and keeps any partial project files so they can be inspected or
+removed manually.
 
 Yard does not run database migrations automatically. Go and Rust Laravel projects default to PostgreSQL in their upstream scaffolds; Yard does not change a project's database driver.
 
@@ -319,7 +324,7 @@ Settings manages:
 
 - Project folders Yard scans.
 - The default folder for new projects.
-- The terminal used for long-running tasks, following Omarchy's system default unless Foot is selected.
+- The terminal used for long-running tasks, following Omarchy's configured default or an explicit installed terminal selection.
 - Whether new project installs appear in a terminal or run quietly in the background.
 - Optional local `.test` domains.
 - Update-check preferences.
@@ -411,15 +416,15 @@ Yard creates and removes a worktree with Git hooks turned off. A setup command i
 
 PHP servers Yard starts capture `dump()`. Each value is stored with the request that produced it, in Yard's state directory on this computer. Nothing is uploaded. Yard keeps the latest 40 dumps for each project. Delete asks first and removes that dump from this computer. One project does not show another project's dumps. A server that is already running picks this up the next time Yard starts it. `dump()` from a program Yard did not start is not captured. Reading dumps is not a stable command.
 
-## Sharing
+## Local share records
 
-Sharing is off until Settings turns it on. A share stores the project name and an expiration of 15 minutes, 1 hour, or 4 hours. Yard shows that name and time before it stores them, and the create action asks for a second confirmation.
+Local share records are off until Settings turns them on. A record stores the project name and an expiration of 15 minutes, 1 hour, or 4 hours. Yard shows that name and time before it stores them, and the create action asks for a second confirmation. It is not a tunnel and is not reachable from another computer.
 
 Yard does not start a tunnel. The share is not reachable from another computer. Project files, `.env` values, keys, and credentials are not part of the share. Revoke removes the name from Yard's list immediately. An expired share disappears from the list and can still be revoked.
 
 ## Migration from an earlier beta
 
-Opening this beta does not rewrite project folders, service data, or runtime pins. A preferences file from an earlier beta loads with the project summary off and sharing off. A later save keeps both off until you choose them in Settings.
+Opening this beta does not rewrite project folders, service data, or runtime pins. A preferences file from an earlier beta loads with the project summary off and local share records off. A later save keeps both off until you choose them in Settings.
 
 `.test` domains, Mailpit, and database services stay as they were. Front-door repair remains **Settings → Local .test domains** and does not remove Yard.
 
@@ -434,8 +439,8 @@ Opening this beta does not rewrite project folders, service data, or runtime pin
 - Administrator actions run in a visible terminal or through the system authorization prompt.
 - Container credentials are for local development only.
 - Removing a service can delete its data. The confirmation calls this out.
-- Sharing stores a project name and an expiration on this computer. It does not send project files.
-- The optional project summary is off until a provider is chosen. Its preview leaves out `.env` files, keys, and credentials.
+- Local share records store a project name and an expiration on this computer. They do not send project files.
+- The optional project summary is off until a provider is chosen. Its preview leaves out `.env` files, keys, credentials, file contents, and absolute project paths.
 - Removing Yard asks for a preview and a second confirmation. Projects stay. Service data stays unless that box is checked.
 
 Security reports should not be filed as public issues. See [SECURITY.md](SECURITY.md) for the private reporting process.
@@ -520,7 +525,7 @@ Update checks need network access to GitHub. Offline checks report an unavailabl
 
 ## Commands
 
-These commands are the stable command line. A terminal prints short sentences. `--json` prints one JSON object. `--text` forces the sentences when the output is a pipe. Exit 0 means success, 1 means the command failed, and 2 means a usage error. Yard does not run an arbitrary shell command. The window uses `--json`. Other `yard` commands belong to the window and are not a stable script interface. Sharing and removal are Settings actions, not part of the stable list above.
+These commands are the stable command line. A terminal prints short sentences. `--json` prints one JSON object. `--text` forces the sentences when the output is a pipe. Exit 0 means success, 1 means the command failed, and 2 means a usage error. Yard does not run an arbitrary shell command. The window uses `--json`. Other `yard` commands belong to the window and are not a stable script interface. Local share records and removal are Settings actions, not part of the stable list above.
 
 ```bash
 yard help

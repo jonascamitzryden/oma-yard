@@ -77,7 +77,7 @@ check_yard_release() {
     jq -cn --arg current "$current" '{status:"unavailable", current:$current, latest:""}'
     return 0
   }
-  if ! release_fetch "https://api.github.com/repos/jonascamitzryden/oma-yard/releases" "$file" 500000 8; then
+  if ! release_fetch "https://api.github.com/repos/jonascamitzryden/oma-yard/releases?per_page=100" "$file" 500000 8; then
     rm -f -- "$file"
     jq -cn --arg current "$current" '{status:"unavailable", current:$current, latest:""}'
     return 0
@@ -300,7 +300,16 @@ cmd_updates() {
         --argjson runtimes "$runtimes_result" \
         --argjson mailpit "$mailpit_result" \
         --argjson laravelCli "$laravel_cli_result" \
-        '{version:1,checkedAt:$checkedAt,checkedAtText:$checkedAtText,yard:$yard,runtimes:$runtimes,laravelCli:$laravelCli,mailpit:$mailpit,containers:{status:"manual"}}')
+        --arg yardSource "https://github.com/jonascamitzryden/oma-yard/releases" \
+        --arg runtimeSource "mise" \
+        --arg mailpitSource "https://github.com/axllent/mailpit/releases" \
+        --arg laravelCliSource "https://github.com/laravel/cli-releases/releases" \
+        '{version:1,checkedAt:$checkedAt,checkedAtText:$checkedAtText,
+          yard:($yard + {source:$yardSource}),
+          runtimes:($runtimes | map(. + {source:$runtimeSource})),
+          laravelCli:($laravelCli + {source:$laravelCliSource}),
+          mailpit:($mailpit + {source:$mailpitSource}),
+          containers:{status:"manual"}}')
       updates_write_cache "$data" || die "could not save update check results"
       jq -cn --argjson result "$data" '{ok:true, action:"updates-check", cached:false, result:$result}'
       ;;

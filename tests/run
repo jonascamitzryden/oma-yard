@@ -169,7 +169,7 @@ test_unknown_project_actions_fail_as_json() {
 test_settings_defaults() {
   local result
   result=$(run_yard settings get)
-  assert_json '.ok == true and .settings.updates.automatic == false and (.settings.projectRoots | length == 2) and .settings.ai.enabled == false and .settings.share.enabled == false' "$result"
+  assert_json '.ok == true and .settings.updates.automatic == false and (.settings.projectRoots | length == 2) and .settings.ai.enabled == false and .settings.share.enabled == false and .settings.onboarding.completed == false' "$result"
 }
 
 test_legacy_settings_load_without_touching_user_data() {
@@ -210,6 +210,14 @@ test_settings_reject_unknown_preference() {
   expect_code 1 settings updates-set shell true && assert_json '.ok == false' "$LAST_OUTPUT"
 }
 
+test_onboarding_preference_round_trip() {
+  local result
+  result=$(run_yard settings onboarding-set true) || return 1
+  assert_json '.ok == true and .settings.onboarding.completed == true' "$result" || return 1
+  result=$(run_yard settings onboarding-set false) || return 1
+  assert_json '.ok == true and .settings.onboarding.completed == false' "$result"
+}
+
 test_terminal_preferences_round_trip() {
   local result
   printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":true,"runtimes":true,"mailpit":true}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
@@ -219,6 +227,8 @@ test_terminal_preferences_round_trip() {
   assert_json '.ok == true and .settings.showCreateTerminal == true' "$result" || return 1
   expect_code 1 settings terminal-set unsupported || return 1
   assert_json '.ok == false and (.error | contains("unknown terminal"))' "$LAST_OUTPUT"
+  result=$(run_yard terminal-options) || return 1
+  assert_json '.ok == true and any(.options[]; .id == "system") and any(.options[]; .id == "foot") and any(.options[]; .id == "ghostty") and any(.options[]; .id == "kitty") and any(.options[]; .id == "alacritty")' "$result"
 }
 
 test_settings_reject_symlinked_root() {
@@ -229,14 +239,19 @@ test_settings_reject_symlinked_root() {
 }
 
 test_settings_root_changes_preserve_directories() {
-  local extra="$test_root/extra" result
+  local extra="$test_root/extra folder" result
   mkdir -p "$extra"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$HOME/Projects"'" ,"'"$HOME/Work"'"],"defaultProjectRoot":"'"$HOME/Projects"'","terminal":"system","showCreateTerminal":true,"updates":{"automatic":false,"yard":true,"runtimes":true,"mailpit":true,"laravelCli":true},"ai":{"enabled":true,"provider":"local"},"share":{"enabled":true}}' \
+    > "$XDG_CONFIG_HOME/omarchy/yard.json"
   result=$(run_yard settings root-add "$extra") || return 1
   jq -e --arg extra "$extra" '.settings.projectRoots | index($extra) != null' >/dev/null <<<"$result" || return 1
+  assert_json '.settings.ai == {enabled:true,provider:"local"} and .settings.share.enabled == true' "$result" || return 1
   result=$(run_yard settings root-default "$extra") || return 1
   jq -e --arg extra "$extra" '.settings.defaultProjectRoot == $extra' >/dev/null <<<"$result" || return 1
+  assert_json '.settings.ai == {enabled:true,provider:"local"} and .settings.share.enabled == true' "$result" || return 1
   result=$(run_yard settings root-remove "$extra") || return 1
   jq -e --arg extra "$extra" '(.settings.projectRoots | index($extra)) == null' >/dev/null <<<"$result" || return 1
+  assert_json '.settings.ai == {enabled:true,provider:"local"} and .settings.share.enabled == true' "$result" || return 1
   [[ -d "$extra" ]]
 }
 
@@ -679,12 +694,36 @@ EOF
   grep -Fq 'visible install output' "$YARD_STATE/create/log"
 }
 
+test_project_creation_can_be_cancelled_without_deleting_partial_files() {
+  local root="$test_root/cancel-projects" marker="$test_root/cancel.pid" pid result i
+  mkdir -p "$root" "$YARD_STATE/create"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","showCreateTerminal":false,"updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\t%s\n' typescript cancelled-app > "$YARD_STATE/create/job"
+  setsid --fork -- bash -c 'printf "%s\n" "$$" > "$1"; exec -a "yard create-run" /usr/bin/sleep 60' \
+    bash "$marker" &
+  for ((i = 0; i < 20; i++)); do
+    [[ -s "$marker" ]] && break
+    sleep 0.05
+  done
+  [[ -s "$marker" ]] || return 1
+  pid=$(cat "$marker")
+  printf '%s\n' "$pid" > "$YARD_STATE/create/pid"
+  mkdir -p "$root/cancelled-app"
+  printf 'partial\n' > "$root/cancelled-app/partial.txt"
+  result=$(run_yard create-cancel) || return 1
+  assert_json '.ok == true and .phase == "cancelled" and .site == "cancelled-app"' "$result" || return 1
+  ! kill -0 "$pid" 2>/dev/null || return 1
+  result=$(run_yard create-status) || return 1
+  assert_json '.ok == true and .phase == "cancelled" and .error == "creation cancelled"' "$result" || return 1
+  [[ -f "$root/cancelled-app/partial.txt" ]]
+}
+
 test_release_check_beta_channel() {
   local result
-  printf '%s\n' '[{"tag_name":"v0.1.0-beta.14","draft":false,"prerelease":true},{"tag_name":"v0.1.0-beta.15","draft":false,"prerelease":true},{"tag_name":"v9.0.0-beta.1","draft":true,"prerelease":true},{"tag_name":"v0.1.0-rc.1","draft":false,"prerelease":true}]' > "$YARD_RELEASE_ROOT/yard-releases.json"
+  printf '%s\n' '[{"tag_name":"v0.1.0-beta.16","draft":false,"prerelease":true},{"tag_name":"v0.1.0-beta.17","draft":false,"prerelease":true},{"tag_name":"v9.0.0-beta.1","draft":true,"prerelease":true},{"tag_name":"v0.1.0-rc.1","draft":false,"prerelease":true}]' > "$YARD_RELEASE_ROOT/yard-releases.json"
   printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":true,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
   result=$(run_yard updates check --force) || return 1
-  assert_json '.result.yard.status == "available" and .result.yard.current == "0.1.0-beta.14" and .result.yard.latest == "0.1.0-beta.15"' "$result"
+  assert_json '.result.yard.status == "available" and .result.yard.current == "0.1.0-beta.16" and .result.yard.latest == "0.1.0-beta.17" and .result.yard.source == "https://github.com/jonascamitzryden/oma-yard/releases"' "$result"
 }
 
 test_laravel_cli_update_check() {
@@ -728,7 +767,7 @@ EOF
   chmod 755 "$fake_mise"
   printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":false,"runtimes":true,"mailpit":false,"laravelCli":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
   result=$(run_yard updates check --force) || return 1
-  assert_json '.ok == true and (.result.runtimes | length == 4) and any(.result.runtimes[]; .id == "php" and .status == "available" and .current == "8.3.0" and .latest == "8.4.0") and any(.result.runtimes[]; .id == "node" and .latest == "22.2.0") and any(.result.runtimes[]; .id == "go" and .latest == "1.27.0") and any(.result.runtimes[]; .id == "rust" and .latest == "1.81.0")' "$result"
+  assert_json '.ok == true and (.result.runtimes | length == 4) and all(.result.runtimes[]; .source == "mise") and any(.result.runtimes[]; .id == "php" and .status == "available" and .current == "8.3.0" and .latest == "8.4.0") and any(.result.runtimes[]; .id == "node" and .latest == "22.2.0") and any(.result.runtimes[]; .id == "go" and .latest == "1.27.0") and any(.result.runtimes[]; .id == "rust" and .latest == "1.81.0")' "$result"
 }
 
 test_laravel_cli_download_checks_archive_and_checksum() {
@@ -1046,7 +1085,7 @@ test_ai_preview_excludes_secrets_and_stays_off() {
   printf 'SECRET=do-not-share\n' > "$project/.env"
   printf 'private key\n' > "$project/id_rsa"
   result=$(run_yard ai preview demo) || return 1
-  assert_json '.ok == true and .enabled == false and .preview.php == "^8.3" and .preview.devScript == "vite" and (.preview.excluded | index(".env") != null) and (.preview.excluded | index("id_rsa") != null)' "$result" || return 1
+  assert_json '.ok == true and .enabled == false and (.preview | has("path") | not) and .preview.php == "^8.3" and .preview.devScript == "vite" and (.preview.excluded | index(".env") != null) and (.preview.excluded | index("id_rsa") != null)' "$result" || return 1
   [[ "$result" != *do-not-share* && "$result" != *'private key'* ]] || return 1
   expect_code 1 ai ask demo --send || return 1
   assert_json '.ok == false and (.error | contains("off"))' "$LAST_OUTPUT" || return 1
@@ -1088,7 +1127,7 @@ test_ai_xai_sends_only_the_approved_preview() {
   [[ "$result" != *do-not-share* && "$result" != *test-key-fixture-0001* ]] || return 1
   body=$(jq -r 'select(.aiRequest == true) | .body' "$YARD_FAKE_LOG") || return 1
   [[ -n "$body" && "$body" != *do-not-share* && "$body" != *test-key-fixture-0001* ]] || return 1
-  [[ "$body" == *'"model":"grok-4.7"'* ]] || return 1
+  [[ "$body" == *'"model":"grok-4.7"'* && "$body" != *"$project"* ]] || return 1
   [[ "$(cat "$project/.env")" == "SECRET=do-not-share" ]]
 }
 
@@ -1172,7 +1211,7 @@ test_settings_screen_strings_and_confirmation_commands() {
   grep -Fq 'onClicked: root.removeYard()' "$pane" || return 1
 }
 
-printf '1..54\n'
+printf '1..56\n'
 record_case shell 'help shows stable public commands' test_help
 record_case cli 'CLI rejects unknown flags with usage exit code and JSON error' test_cli_usage_contract
 record_case cli 'CLI text mode emits concise sentences' test_cli_text_output
@@ -1182,6 +1221,7 @@ record_case shell 'settings defaults load in isolated config home' test_settings
 record_case shell 'prior-beta settings load without changing projects or service data' test_legacy_settings_load_without_touching_user_data
 record_case shell 'settings update round-trips with private file permissions' test_settings_update_roundtrip
 record_case shell 'settings reject unknown update preferences' test_settings_reject_unknown_preference
+record_case shell 'onboarding preference round-trips safely' test_onboarding_preference_round_trip
 record_case shell 'terminal preferences round-trip and reject unknown terminal ids' test_terminal_preferences_round_trip
 record_case shell 'settings reject symlinked project roots' test_settings_reject_symlinked_root
 record_case shell 'project folders can be added/defaulted/removed without deleting them' test_settings_root_changes_preserve_directories
@@ -1204,6 +1244,7 @@ record_case lifecycle 'worktree removal requires confirmation and leaves the par
 record_case lifecycle 'project creation runs its recipe through the isolated job and records completion' test_project_creation_dry_run_records_recipe_and_finishes
 record_case lifecycle 'Start uses the expected loopback-bound Vite recipe without launching a real process' test_start_uses_safe_recipe_in_dry_mode
 record_case lifecycle 'visible project creation opens the selected terminal without hold-open behavior' test_visible_project_install_uses_terminal_and_closes_without_hold
+record_case lifecycle 'project creation can be cancelled without deleting partial files' test_project_creation_can_be_cancelled_without_deleting_partial_files
 record_case updates 'beta update check selects the newest eligible release' test_release_check_beta_channel
 record_case updates 'Laravel CLI update status is versioned and can be disabled' test_laravel_cli_update_check
 record_case updates 'runtime update checks compare active mise versions with releases' test_runtime_updates_use_mise_installed_and_latest_versions

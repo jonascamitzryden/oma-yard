@@ -22,12 +22,13 @@ settings_defaults() {
     '{version:1, projectRoots:[$projects,$work], defaultProjectRoot:$projects,
       terminal:"system", showCreateTerminal:true,
       updates:{automatic:false, yard:true, runtimes:true, mailpit:true, laravelCli:true},
-      ai:{enabled:false, provider:""}, share:{enabled:false}}'
+      ai:{enabled:false, provider:""}, share:{enabled:false},
+      onboarding:{completed:false}}'
 }
 
 
 settings_load() {
-  local file size root default_root found=false raw_updates updates terminal show_create_terminal ai share
+  local file size root default_root found=false raw_updates updates terminal show_create_terminal ai share onboarding
   local -a roots=()
   file=$(settings_file) || return 1
   if [[ ! -e "$file" && ! -L "$file" ]]; then
@@ -67,11 +68,15 @@ settings_load() {
   [[ "$show_create_terminal" == true ]] || show_create_terminal=false
   ai=$(ai_normalize "$(jq -c '.ai // {}' "$file" 2>/dev/null || printf '{}')")
   share=$(share_normalize "$(jq -c '.share // {}' "$file" 2>/dev/null || printf '{}')")
+  onboarding=$(jq -cn --argjson raw "$(jq -c '.onboarding // {}' "$file" 2>/dev/null || printf '{}')" \
+    '{completed:($raw.completed == true)}')
   printf '%s\n' "${roots[@]}" | jq -Rsc \
     --arg default "$default_root" --argjson updates "$updates" --arg terminal "$terminal" \
     --argjson showCreateTerminal "$show_create_terminal" --argjson ai "$ai" --argjson share "$share" \
+    --argjson onboarding "$onboarding" \
     '{version:1, projectRoots:(split("\n") | map(select(length > 0))),
-      defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates, ai:$ai, share:$share}'
+      defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal,
+      updates:$updates, ai:$ai, share:$share, onboarding:$onboarding}'
 }
 
 
@@ -90,11 +95,11 @@ settings_default_root() {
 
 
 settings_write() {
-  local roots_json="$1" default_root="$2" file dir tmp raw_updates updates terminal show_create_terminal ai share
+  local roots_json="$1" default_root="$2" file dir tmp raw_updates updates terminal show_create_terminal ai share onboarding
   jq -e --arg default "$default_root" \
     '(.projectRoots | type == "array" and length > 0 and length <= 12)
      and (.projectRoots | index($default) != null)
-     and all(.projectRoots[]; type == "string" and startswith("/") and test("^/[A-Za-z0-9._+/-]+$") and (contains("..") | not))' \
+     and all(.projectRoots[]; type == "string" and startswith("/") and test("^/[^<>&[:cntrl:]]+$") and (contains("..") | not))' \
     <<<"$roots_json" >/dev/null || return 1
   raw_updates=$(jq -c '.updates // {}' <<<"$roots_json" 2>/dev/null || printf '{}')
   updates=$(jq -cn --argjson raw "$raw_updates" \
@@ -108,13 +113,15 @@ settings_write() {
   show_create_terminal=$(jq -r '.showCreateTerminal != false' <<<"$roots_json")
   ai=$(ai_normalize "$(jq -c '.ai // {}' <<<"$roots_json" 2>/dev/null || printf '{}')")
   share=$(share_normalize "$(jq -c '.share // {}' <<<"$roots_json" 2>/dev/null || printf '{}')")
+  onboarding=$(jq -cn --argjson raw "$(jq -c '.onboarding // {}' <<<"$roots_json" 2>/dev/null || printf '{}')" \
+    '{completed:($raw.completed == true)}')
   file=$(settings_file) || return 1
   dir=$(dirname "$file")
   mkdir -p -- "$dir" || return 1
   [[ -d "$dir" && ! -L "$dir" ]] || return 1
   tmp=$(mktemp "$dir/.yard-settings.XXXXXX") || return 1
-  jq -cn --argjson roots "$roots_json" --argjson updates "$updates" --arg default "$default_root" --arg terminal "$terminal" --argjson showCreateTerminal "$show_create_terminal" --argjson ai "$ai" --argjson share "$share" \
-    '{version:1, projectRoots:$roots.projectRoots, defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates, ai:$ai, share:$share}' >"$tmp" || {
+  jq -cn --argjson roots "$roots_json" --argjson updates "$updates" --arg default "$default_root" --arg terminal "$terminal" --argjson showCreateTerminal "$show_create_terminal" --argjson ai "$ai" --argjson share "$share" --argjson onboarding "$onboarding" \
+    '{version:1, projectRoots:$roots.projectRoots, defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates, ai:$ai, share:$share, onboarding:$onboarding}' >"$tmp" || {
     rm -f -- "$tmp"
     return 1
   }
@@ -143,7 +150,7 @@ settings_path_canonical() {
 
 
 cmd_settings() {
-  [[ $# -ge 1 ]] || die "usage: yard settings <get|root-add|root-remove|root-default|updates-set|terminal-set|create-terminal-set|ai-set|share-set>"
+  [[ $# -ge 1 ]] || die "usage: yard settings <get|root-add|root-remove|root-default|updates-set|terminal-set|create-terminal-set|ai-set|share-set|onboarding-set>"
   local action="$1" path="" data="" default_root="" current="" found=false updates key value terminal_path=""
   local -a roots=()
   shift
@@ -168,8 +175,14 @@ cmd_settings() {
         roots+=("$path")
       fi
       data=$(printf '%s\n' "${roots[@]}" | jq -Rsc \
-        --arg default "$default_root" --arg terminal "$(jq -r '.terminal' <<<"$data")" --argjson showCreateTerminal "$(jq -c '.showCreateTerminal' <<<"$data")" --argjson updates "$(jq -c '.updates' <<<"$data")" \
-        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates}')
+        --arg default "$default_root" --arg terminal "$(jq -r '.terminal' <<<"$data")" \
+        --argjson showCreateTerminal "$(jq -c '.showCreateTerminal' <<<"$data")" \
+        --argjson updates "$(jq -c '.updates' <<<"$data")" \
+        --argjson ai "$(jq -c '.ai' <<<"$data")" --argjson share "$(jq -c '.share' <<<"$data")" \
+        --argjson onboarding "$(jq -c '.onboarding' <<<"$data")" \
+        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default,
+          terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates,
+          ai:$ai, share:$share, onboarding:$onboarding}')
       settings_write "$data" "$default_root" || die "could not save Yard settings"
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
@@ -193,8 +206,14 @@ cmd_settings() {
       ((${#kept[@]} > 0)) || die "Yard needs at least one project folder"
       if [[ "$default_root" == "$path" ]]; then default_root=${kept[0]}; fi
       data=$(printf '%s\n' "${kept[@]}" | jq -Rsc \
-        --arg default "$default_root" --arg terminal "$(jq -r '.terminal' <<<"$data")" --argjson showCreateTerminal "$(jq -c '.showCreateTerminal' <<<"$data")" --argjson updates "$(jq -c '.updates' <<<"$data")" \
-        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates}')
+        --arg default "$default_root" --arg terminal "$(jq -r '.terminal' <<<"$data")" \
+        --argjson showCreateTerminal "$(jq -c '.showCreateTerminal' <<<"$data")" \
+        --argjson updates "$(jq -c '.updates' <<<"$data")" \
+        --argjson ai "$(jq -c '.ai' <<<"$data")" --argjson share "$(jq -c '.share' <<<"$data")" \
+        --argjson onboarding "$(jq -c '.onboarding' <<<"$data")" \
+        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default,
+          terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates,
+          ai:$ai, share:$share, onboarding:$onboarding}')
       settings_write "$data" "$default_root" || die "could not save Yard settings"
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
@@ -209,7 +228,7 @@ cmd_settings() {
         [[ "$current" == "$path" ]] && found=true
       done
       [[ "$found" == true ]] || die "project folder is not in Yard settings"
-      settings_write "$(jq -c '{projectRoots:.projectRoots, terminal:.terminal, showCreateTerminal:.showCreateTerminal, updates:.updates}' <<<"$data")" "$path" \
+      settings_write "$(jq -c '{projectRoots:.projectRoots, terminal:.terminal, showCreateTerminal:.showCreateTerminal, updates:.updates, ai:.ai, share:.share, onboarding:.onboarding}' <<<"$data")" "$path" \
         || die "could not save Yard settings"
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
@@ -235,12 +254,15 @@ cmd_settings() {
       settings_emit "$data"
       ;;
     terminal-set)
-      [[ $# -eq 1 ]] || die "usage: yard settings terminal-set <system|foot>"
+      [[ $# -eq 1 ]] || die "usage: yard settings terminal-set <system|foot|ghostty|kitty|alacritty>"
       terminal_id_ok "$1" || die "unknown terminal"
       terminal_path=""
       case "$1" in
         system) terminal_path=/usr/bin/xdg-terminal-exec ;;
         foot) terminal_path=/usr/bin/foot ;;
+        ghostty) terminal_path=/usr/bin/ghostty ;;
+        kitty) terminal_path=/usr/bin/kitty ;;
+        alacritty) terminal_path=/usr/bin/alacritty ;;
       esac
       [[ -x "$terminal_path" ]] || die "that terminal is not installed"
       data=$(settings_load) || die "Yard settings are invalid; no changes were made"
@@ -284,6 +306,16 @@ cmd_settings() {
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
       ;;
-    *) die "usage: yard settings <get|root-add|root-remove|root-default|updates-set|terminal-set|create-terminal-set|ai-set|share-set>" ;;
+    onboarding-set)
+      [[ $# -eq 1 ]] || die "usage: yard settings onboarding-set <true|false>"
+      [[ "$1" == true || "$1" == false ]] || die "setting must be true or false"
+      data=$(settings_load) || die "Yard settings are invalid; no changes were made"
+      default_root=$(jq -r '.defaultProjectRoot' <<<"$data")
+      data=$(jq -c --argjson completed "$1" '.onboarding = {completed:$completed}' <<<"$data")
+      settings_write "$data" "$default_root" || die "could not save Yard settings"
+      data=$(settings_load) || die "could not read Yard settings"
+      settings_emit "$data"
+      ;;
+    *) die "usage: yard settings <get|root-add|root-remove|root-default|updates-set|terminal-set|create-terminal-set|ai-set|share-set|onboarding-set>" ;;
   esac
 }

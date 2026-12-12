@@ -15,6 +15,12 @@ Item {
   property string busyName: ""
   property string busyVersion: ""
   property string busyKind: ""
+  property string jobState: "idle"
+  property string jobOperation: ""
+  property string jobTarget: ""
+  property double jobStartedAt: 0
+  property int jobExitCode: -1
+  readonly property bool jobCancellable: jobState === "running" && jobOperation === "create"
   property string notice: ""
   property string trouble: ""
   property var languages: []
@@ -110,6 +116,7 @@ Item {
     if (busyKind === "update") return strings.t("card.updating").arg(busyName).arg(busyVersion)
     if (busyKind === "phpini") return strings.t("card.phpSaving").arg(busyVersion)
     if (busyKind === "create") return strings.t("start.creating").arg(busyName)
+    if (busyKind === "create-cancel") return strings.t("start.cancelling").arg(busyName)
     if (busyKind === "cli-install") return strings.t("start.installingCli")
     if (busyKind === "link") return strings.t("apps.adding").arg(busyName)
     if (busyKind === "hide") return strings.t("apps.hiding").arg(busyName)
@@ -184,7 +191,7 @@ Item {
   function cleanPath(value) {
     var text = String(value || "")
     if (text.indexOf("..") >= 0) return ""
-    return /^\/[A-Za-z0-9._+/-]+$/.test(text) ? text : ""
+    return /^\/[^<>&\u0000-\u001f\u007f]+$/.test(text) ? text : ""
   }
 
   function scopedName() {
@@ -936,6 +943,11 @@ Item {
     busyKind = kind
     busyName = clean
     busyVersion = ""
+    jobState = "running"
+    jobOperation = kind
+    jobTarget = clean
+    jobStartedAt = Date.now()
+    jobExitCode = -1
     trouble = ""
     notice = ""
     jobOut = ""
@@ -977,6 +989,15 @@ Item {
     }
     if (!beginJob("create", site)) return
     jobProc.command = [yardProgram(), "create", id, site]
+    jobProc.running = true
+  }
+
+  function cancelCreate() {
+    if (previewMode || busyKind !== "create" || jobProc.running) return
+    busyKind = "create-cancel"
+    jobState = "running"
+    jobOut = ""
+    jobProc.command = [yardProgram(), "create-cancel"]
     jobProc.running = true
   }
 
@@ -1076,6 +1097,10 @@ Item {
       busyKind = "create"
       busyName = site
       busyVersion = ""
+      jobState = "running"
+      jobOperation = "create"
+      jobTarget = site
+      jobStartedAt = jobStartedAt > 0 ? jobStartedAt : Date.now()
       trouble = ""
       if (!createPoll.running) createPoll.start()
       return
@@ -1084,6 +1109,8 @@ Item {
       createPoll.stop()
       busy = false
       busyKind = ""
+      jobState = "succeeded"
+      jobExitCode = 0
       notice = createDoneSentence(kind, site)
       trouble = ""
       scopeChosen = true
@@ -1092,10 +1119,23 @@ Item {
       refreshSites()
       return
     }
+    if (phase === "cancelled" && site !== "") {
+      createPoll.stop()
+      busy = false
+      busyKind = ""
+      jobState = "cancelled"
+      jobExitCode = 130
+      notice = strings.t("start.cancelled").arg(site)
+      trouble = ""
+      refreshSites()
+      return
+    }
     if (phase === "failed") {
       createPoll.stop()
       busy = false
       busyKind = ""
+      jobState = "failed"
+      jobExitCode = 1
       var reason = plain(data.error)
       reportTrouble(reason !== "" ? reason : strings.t("card.failed"), "create", reason)
       return
@@ -1679,6 +1719,11 @@ Item {
     busyKind = kind
     busyName = languageName(id)
     busyVersion = cleanVersion(version)
+    jobState = "running"
+    jobOperation = kind
+    jobTarget = busyName
+    jobStartedAt = Date.now()
+    jobExitCode = -1
     trouble = ""
     notice = ""
     jobOut = ""
@@ -1764,21 +1809,24 @@ Item {
     jobProc.running = true
   }
 
-  function finishJob(raw) {
+  function finishJob(raw, code) {
     runModalTimer.stop()
     busy = false
     var kind = busyKind
     busyKind = ""
+    jobExitCode = Number(code)
     var text = String(raw || "")
     var brace = text.indexOf("{")
     if (brace > 0) text = text.slice(brace)
     var data
     try { data = JSON.parse(text) } catch (e) {
+      jobState = "failed"
       reportTrouble(strings.t("card.unreadable"), kind, "")
       return
     }
     if (!data || data.ok !== true) {
       var rawError = String(data && data.error || "")
+      jobState = rawError === "cancelled" ? "cancelled" : "failed"
       if (rawError === "cancelled") {
         refreshServices()
         return
@@ -1789,6 +1837,7 @@ Item {
       reportTrouble(sentence, kind, extra)
       return
     }
+    jobState = "succeeded"
     var id = cleanId(data.id)
     if (data.action === "releases") {
       var versions = []
@@ -1823,7 +1872,24 @@ Item {
       busyKind = "create"
       busyName = creating
       busyVersion = ""
+      jobState = "running"
+      jobOperation = "create"
+      jobTarget = creating
+      jobStartedAt = Date.now()
+      jobExitCode = -1
       if (!createPoll.running) createPoll.start()
+      return
+    }
+    if (data.action === "create-cancel") {
+      createPoll.stop()
+      busy = false
+      busyKind = ""
+      jobState = "cancelled"
+      jobExitCode = 130
+      notice = strings.t("start.cancelled").arg(cleanCreateName(data.site))
+      trouble = ""
+      refreshCreateStatus()
+      refreshSites()
       return
     }
     if (data.action === "cli-install") {
@@ -2112,7 +2178,7 @@ Item {
   Process {
     id: jobProc
     stdout: SplitParser { onRead: function(line) { root.jobOut += line } }
-    onExited: root.finishJob(root.jobOut)
+    onExited: root.finishJob(root.jobOut, exitCode)
   }
 
   Process {

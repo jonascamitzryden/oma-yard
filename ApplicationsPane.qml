@@ -40,6 +40,8 @@ Item {
   property bool nameTouched: false
   property bool pathEdited: false
   property bool addOpen: false
+  property bool quickStepsVisible: true
+  property bool quickSettingsLoaded: false
   property bool picking: false
   property bool pickHandled: false
   property string pickPurpose: ""
@@ -68,6 +70,32 @@ Item {
     if (!host || host.sitesKnown !== true) return false
     if (!host.sites || host.sites.length === 0) return true
     return host.projectRoots === 0
+  }
+
+  function loadQuickSettings() {
+    if (!host || host.previewMode || quickSettingsLoaded || quickSettingsProc.running) {
+      if (host && host.previewMode) quickSettingsLoaded = true
+      return
+    }
+    quickSettingsProc.command = [host.yardProgram(), "settings", "get"]
+    quickSettingsProc.running = true
+  }
+
+  function applyQuickSettings(raw) {
+    quickSettingsLoaded = true
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { return }
+    if (data && data.ok === true && data.settings && data.settings.onboarding)
+      quickStepsVisible = data.settings.onboarding.completed !== true
+  }
+
+  function setQuickStepsVisible(value) {
+    quickStepsVisible = value === true
+    if (!host || host.previewMode || quickSettingsProc.running) return
+    quickSettingsProc.command = [
+      host.yardProgram(), "settings", "onboarding-set", quickStepsVisible ? "false" : "true"
+    ]
+    quickSettingsProc.running = true
   }
 
   function siteLang(site) {
@@ -884,7 +912,7 @@ Item {
     Flickable {
       id: detailFlick
       anchors.fill: parent
-      Connections {
+  Connections {
         target: root
         function onHttpsArmChanged() { detailFlick.contentY = 0 }
       }
@@ -982,36 +1010,35 @@ Item {
                 enabled: root.host && !root.host.busy
                 onClicked: root.host.page = "php"
               }
+              Button {
+                text: root.phrases
+                  ? root.phrases.t(root.quickStepsVisible ? "apps.quickHideSteps" : "apps.quickShowSteps")
+                  : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy && !quickSettingsProc.running
+                onClicked: root.setQuickStepsVisible(!root.quickStepsVisible)
+              }
             }
-            PlainText {
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.quickStepFolder") : ""
-              font.pixelSize: Style.font.bodySmall
+            QuickStep {
+              visible: root.quickStepsVisible
+              number: "1"; label: root.phrases ? root.phrases.t("apps.quickStepFolder") : ""
             }
-            PlainText {
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.quickStepProject") : ""
-              font.pixelSize: Style.font.bodySmall
+            QuickStep {
+              visible: root.quickStepsVisible
+              number: "2"; label: root.phrases ? root.phrases.t("apps.quickStepProject") : ""
             }
-            PlainText {
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.quickStepRuntime") : ""
-              font.pixelSize: Style.font.bodySmall
+            QuickStep {
+              visible: root.quickStepsVisible
+              number: "3"; label: root.phrases ? root.phrases.t("apps.quickStepRuntime") : ""
             }
-            PlainText {
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.quickStepStart") : ""
-              font.pixelSize: Style.font.bodySmall
+            QuickStep {
+              visible: root.quickStepsVisible
+              number: "4"; label: root.phrases ? root.phrases.t("apps.quickStepStart") : ""
             }
-            PlainText {
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.quickStepBrowser") : ""
-              font.pixelSize: Style.font.bodySmall
+            QuickStep {
+              visible: root.quickStepsVisible
+              number: "5"; label: root.phrases ? root.phrases.t("apps.quickStepBrowser") : ""
             }
             PlainText {
               width: parent.width
@@ -2198,6 +2225,38 @@ Item {
     }
   }
 
+  Component.onCompleted: root.loadQuickSettings()
+
+  component QuickStep: Row {
+    id: quickStep
+    required property string number
+    required property string label
+    width: parent ? parent.width : 0
+    height: visible ? implicitHeight : 0
+    spacing: Style.space(8)
+
+    Rectangle {
+      width: Style.space(22)
+      height: Style.space(22)
+      radius: Style.space(7)
+      color: Qt.alpha(Commons.Color.accent, 0.18)
+      PlainText {
+        anchors.centerIn: parent
+        text: quickStep.number
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        color: Commons.Color.accent
+      }
+    }
+
+    PlainText {
+      width: parent.width - Style.space(30)
+      wrapMode: Text.WordWrap
+      text: quickStep.label
+      font.pixelSize: Style.font.bodySmall
+    }
+  }
+
   component SiteGroup: Column {
     id: group
     required property string title
@@ -2309,7 +2368,10 @@ Item {
 
   Timer {
     id: sitesRefreshTimer
-    interval: 5000
+    // Keep idle scanning cheap; tighten the loop only while Yard is waiting
+    // for a server start/stop transition.
+    interval: root.host && (root.host.busyKind === "dev" || root.host.busyKind === "dev-stop")
+              ? 1500 : 15000
     repeat: true
     running: root.visible && root.host && root.host.page === "apps"
     onRunningChanged: {
@@ -2341,6 +2403,14 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.finishRoot(text)
+    }
+  }
+
+  Process {
+    id: quickSettingsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyQuickSettings(text)
     }
   }
 

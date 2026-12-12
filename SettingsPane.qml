@@ -21,6 +21,7 @@ Item {
     share: { enabled: false }
   })
   property var terminalOptions: []
+  property string defaultTerminal: "unknown"
   property var frontStatus: null
   property bool preferencesBusy: false
   property bool frontBusy: false
@@ -108,6 +109,8 @@ Item {
     var data
     try { data = JSON.parse(String(raw || "")) } catch (e) { data = null }
     terminalOptions = data && data.ok === true && Array.isArray(data.options) ? data.options : []
+    defaultTerminal = data && data.ok === true && data.defaultTerminal
+      ? String(data.defaultTerminal) : "unknown"
     if (data && data.ok === true && data.selected) {
       var next = {}
       for (var key in preferences) next[key] = preferences[key]
@@ -365,7 +368,7 @@ Item {
 
   function safePath(value) {
     var text = String(value || "")
-    if (!/^\/[A-Za-z0-9._+/-]+$/.test(text) || text.indexOf("..") >= 0) return ""
+    if (!/^\/[^<>&\u0000-\u001f\u007f]+$/.test(text) || text.indexOf("..") >= 0) return ""
     return text
   }
 
@@ -695,6 +698,16 @@ Item {
             color: Qt.darker(Commons.Color.popups.text, 1.25)
             font.pixelSize: Style.font.caption
           }
+          PlainText {
+            visible: root.defaultTerminal !== "unknown"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases
+              ? root.phrases.t("settings.terminalDetected").arg(root.terminalLabel(root.defaultTerminal))
+              : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.3)
+            font.pixelSize: Style.font.caption
+          }
           Flow {
             width: parent.width
             spacing: Style.space(5)
@@ -799,6 +812,20 @@ Item {
             width: parent.width
             wrapMode: Text.WordWrap
             text: root.phrases ? root.phrases.t("settings.updateFrequency") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.3)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.updateCoverage") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.3)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.updateSources") : ""
             color: Qt.darker(Commons.Color.popups.text, 1.3)
             font.pixelSize: Style.font.caption
           }

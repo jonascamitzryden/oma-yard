@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.0-beta.16
+
+- Applications has persistent numbered Quick Start steps that can be hidden and restored.
+- Project creation can be cancelled safely; Yard keeps partial files and stops only its own process group.
+- Settings detects Omarchy's configured default terminal and can use installed Foot, Ghostty, Kitty, or Alacritty terminals.
+- AI previews no longer include absolute project paths, file contents, `.env` values, keys, or credentials.
+- Project paths may contain spaces without weakening traversal or symlink protections.
+- Update results include source metadata and Yard release checks request up to 100 releases.
+- Local share records are clearly identified as local-only records, not public tunnels.
+- Large lockfiles are bounded during discovery so one project cannot keep Applications loading indefinitely.
+
 ## v0.1.0-beta.15
 
 - Applications puts the Doctor and the Start, Browser, and Terminal actions above project details. Left and Right move through the visible project list.

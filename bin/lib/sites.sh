@@ -42,17 +42,44 @@ park_roots() {
 
 
 cache_package_metadata_for_projects() {
-  local root root_real file dir name linked missing hidden dev vite build node
+  local site_rows="${1:-}" root root_real file dir name linked missing hidden holds dev vite build node
   local count=0
   local -a files=()
   local -A seen=()
-  cache_park_roots
-  for root in "${YARD_PARK_ROOT_CACHE[@]}"; do
-    root_real=$(realpath -e "$root" 2>/dev/null || true)
-    [[ -n "$root_real" ]] || continue
-    while IFS= read -r file; do
-      dir=${file%/package.json}
-      name=${dir##*/}
+  if [[ -n "$site_rows" ]]; then
+    while IFS=$'\t' read -r name dir linked missing hidden holds; do
+      (( count >= 40 )) && break
+      [[ "$holds" == 1 && "$missing" == 0 ]] || continue
+      path_ok "$dir" || continue
+      file="$dir/package.json"
+      name_ok "$name" || continue
+      [[ -d "$dir" && ! -L "$dir" && -f "$file" && ! -L "$file" ]] || continue
+      [[ -z "${seen[$file]+x}" ]] || continue
+      seen[$file]=1
+      files+=("$file")
+      count=$((count + 1))
+    done <<< "$site_rows"
+  else
+    cache_park_roots
+    for root in "${YARD_PARK_ROOT_CACHE[@]}"; do
+      root_real=$(realpath -e "$root" 2>/dev/null || true)
+      [[ -n "$root_real" ]] || continue
+      while IFS= read -r file; do
+        dir=${file%/package.json}
+        name=${dir##*/}
+        name_ok "$name" || continue
+        [[ -d "$dir" && ! -L "$dir" && -f "$file" && ! -L "$file" ]] || continue
+        [[ -z "${seen[$file]+x}" ]] || continue
+        seen[$file]=1
+        files+=("$file")
+        count=$((count + 1))
+        (( count >= 40 )) && break
+      done < <(find "$root_real" -mindepth 2 -maxdepth 2 -type f -name package.json ! -path '*/.*/*' | sort)
+      (( count >= 40 )) && break
+    done
+    while IFS=$'\t' read -r name dir; do
+      path_ok "$dir" || continue
+      file="$dir/package.json"
       name_ok "$name" || continue
       [[ -d "$dir" && ! -L "$dir" && -f "$file" && ! -L "$file" ]] || continue
       [[ -z "${seen[$file]+x}" ]] || continue
@@ -60,20 +87,8 @@ cache_package_metadata_for_projects() {
       files+=("$file")
       count=$((count + 1))
       (( count >= 40 )) && break
-    done < <(find "$root_real" -mindepth 2 -maxdepth 2 -type f -name package.json ! -path '*/.*/*' | sort)
-    (( count >= 40 )) && break
-  done
-  while IFS=$'\t' read -r name dir; do
-    path_ok "$dir" || continue
-    file="$dir/package.json"
-    name_ok "$name" || continue
-    [[ -d "$dir" && ! -L "$dir" && -f "$file" && ! -L "$file" ]] || continue
-    [[ -z "${seen[$file]+x}" ]] || continue
-    seen[$file]=1
-    files+=("$file")
-    count=$((count + 1))
-    (( count >= 40 )) && break
-  done < <(read_link_rows)
+    done < <(read_link_rows)
+  fi
   ((${#files[@]})) || return 0
   while IFS=$'\t' read -r file dev vite build node; do
     path_ok "$file" || continue
@@ -373,7 +388,7 @@ cache_project_stacks() {
   local name dir linked missing hidden holds holder count=0
   local -a dirs=()
   local -A seen_dir=()
-  local payload out line d kind c3 c4 role path body
+  local payload out line d kind c3 c4 role path body size
   while IFS=$'\t' read -r name dir linked missing hidden holds holder || [[ -n "${name:-}" ]]; do
     (( count >= 40 )) && break
     name_ok "$name" || continue
@@ -401,8 +416,15 @@ cache_project_stacks() {
         esac
         printf '%s\0%s\0' "$dir" "$role"
         if [[ -f "$path" && ! -L "$path" ]]; then
-          body=$(<"$path") || body=""
-          printf '%s' "$body"
+          size=$(stat -c '%s' "$path" 2>/dev/null || echo 0)
+          # Keep discovery bounded. A huge lockfile must not block the entire
+          # Applications pane; setup details can still be inspected in Logs.
+          if [[ "$size" =~ ^[0-9]+$ && "$size" -le 65536 ]]; then
+            body=$(<"$path") || body=""
+            printf '%s' "$body"
+          else
+            printf 'null'
+          fi
         else
           printf 'null'
         fi
@@ -1482,8 +1504,8 @@ cmd_sites() {
   cache_park_roots
   state_path >/dev/null || true
   state=${STATE_PATH_VALUE:-}
-  cache_package_metadata_for_projects
   site_rows=$(scan_site_rows)
+  cache_package_metadata_for_projects "$site_rows"
   cache_project_stacks "$site_rows"
   load_park_label_map
   load_catalog_tools

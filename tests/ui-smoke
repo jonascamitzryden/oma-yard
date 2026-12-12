@@ -159,7 +159,7 @@ ShellRoot {
       onTriggered: win.secondPass()
     }
     Timer {
-      interval: 2000
+      interval: 2600
       running: true
       repeat: false
       onTriggered: win.finishPass()
@@ -263,20 +263,20 @@ run_case da "$root/home-da" "$root/language-da"
 grep -q 'SMOKE language=en' "$root/en.log"
 grep -q 'SMOKE rtl=0' "$root/en.log"
 grep -q 'SMOKE shellSearch=Search...' "$root/en.log"
-grep -q 'SMOKE yardShare=Sharing' "$root/en.log"
+grep -q 'SMOKE yardShare=Local share record' "$root/en.log"
 grep -q 'SMOKE accent=#ff00aa' "$root/en.log"
 grep -q 'SMOKE closed=1' "$root/en.log"
 
 grep -q 'SMOKE language=ar' "$root/ar.log"
 grep -q 'SMOKE rtl=1' "$root/ar.log"
 grep -q 'SMOKE shellSearch=بحث...' "$root/ar.log"
-grep -q 'SMOKE yardShare=Sharing' "$root/ar.log"
+grep -q 'SMOKE yardShare=Local share record' "$root/ar.log"
 grep -q 'SMOKE accent=#00aa44' "$root/ar.log"
 grep -q 'SMOKE PASS right moves' "$root/ar.log"
 
 grep -q 'SMOKE language=da' "$root/da.log"
 grep -q 'SMOKE shellSearch=Søg...' "$root/da.log"
-grep -q 'SMOKE yardShare=Sharing' "$root/da.log"
+grep -q 'SMOKE yardShare=Local share record' "$root/da.log"
 grep -q 'SMOKE accent=#3366ff' "$root/da.log"
 
 echo "ui-smoke passed"
