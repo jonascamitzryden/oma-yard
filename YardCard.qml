@@ -37,6 +37,7 @@ Item {
     { id: "apps", group: "work" },
     { id: "services", group: "work" },
     { id: "logs", group: "work" },
+    { id: "dumps", group: "work" },
     { id: "php", group: "machine" },
     { id: "settings", group: "machine" }
   ]
@@ -47,6 +48,7 @@ Item {
     if (owner.page === "start") file = "StartPane.qml"
     else if (owner.page === "services") file = "ServicesPane.qml"
     else if (owner.page === "logs") file = "LogsPane.qml"
+    else if (owner.page === "dumps") file = "DumpsPane.qml"
     else if (owner.page === "php") file = "RuntimesPane.qml"
     else if (owner.page === "settings") file = "SettingsPane.qml"
     var current = pagesLoader.source.toString()
@@ -66,6 +68,7 @@ Item {
     if (id === "apps") return "\u{F003B}"
     if (id === "services") return "\u{F048B}"
     if (id === "logs") return "\u{F021A}"
+    if (id === "dumps") return "\u{F00AF}"
     if (id === "php") return "\u{F0169}"
     if (id === "settings") return "\u{F0493}"
     return ""
@@ -75,10 +78,12 @@ Item {
     if (!owner || !id) return
     var refresh = id === "apps" && owner.page !== "apps"
     var logs = id === "logs"
+    var dumps = id === "dumps"
     owner.page = id
     showPage()
     if (refresh) owner.refreshSites()
     if (logs && owner.refreshLogs) owner.refreshLogs()
+    if (dumps && owner.refreshDumpSites) owner.refreshDumpSites()
   }
 
   function pagesIn(group) {

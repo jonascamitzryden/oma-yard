@@ -387,6 +387,10 @@ Create asks for a branch and a database choice: shared, fresh, or copy. Those ch
 
 Yard creates and removes a worktree with Git hooks turned off. A setup command is stored and shown. It does not run until you confirm it. The confirmed command is one program from `/usr/bin` or `/bin`, not a shell. Remove asks first and deletes only that worktree folder. The main project folder stays.
 
+## Dumps
+
+PHP servers Yard starts capture `dump()`. Each value is stored with the request that produced it, in Yard's state directory on this computer. Nothing is uploaded. Yard keeps the latest 40 dumps for each project. Delete asks first and removes that dump from this computer. One project does not show another project's dumps. A server that is already running picks this up the next time Yard starts it. `dump()` from a program Yard did not start is not captured. Reading dumps is not a stable command.
+
 ## Security and privacy
 
 - Plugins run with your permissions inside the long-running Omarchy shell.

@@ -510,9 +510,14 @@ launch_serve() {
     die "that address is already in use"
   fi
   record_php_version "$name" "$version"
-  local ini_dir="" serve_line
+  local ini_dir="" serve_line prepend="" dump_flag="" dump_env=()
   ini_dir=$(php_ini_scan "$version" || true)
-  serve_line="serve $mise --cd $dir exec -- $tool -S 127.0.0.1:$port -t $public $router"
+  prepend="$(plugin_root)/bin/dump-prepend.php"
+  if [[ -f "$prepend" && ! -L "$prepend" ]] && path_ok "$prepend"; then
+    dump_flag="-d auto_prepend_file=$prepend"
+    dump_env=(YARD_DUMP_DIR="$state/dumps" YARD_DUMP_SITE="$name")
+  fi
+  serve_line="serve $mise --cd $dir exec -- $tool ${dump_flag:-} -S 127.0.0.1:$port -t $public $router"
   if [[ -n "$ini_dir" ]]; then
     serve_line="$serve_line PHP_INI_SCAN_DIR=:$ini_dir"
   fi
@@ -521,10 +526,11 @@ launch_serve() {
   fi
   [[ -x /usr/bin/setsid ]] || die "could not start the site"
   # php@8.4 is not a program. mise exec runs the resolved binary.
+  # The prepend file captures dump() into Yard's state. It is not a second server.
   if [[ -n "$ini_dir" ]]; then
-    setsid env "PHP_INI_SCAN_DIR=:$ini_dir" "$mise" --cd "$dir" exec -- "$bin" -S "127.0.0.1:$port" -t "$public" "$router" >"$log" 2>&1 </dev/null &
+    setsid env "${dump_env[@]}" "PHP_INI_SCAN_DIR=:$ini_dir" "$mise" --cd "$dir" exec -- "$bin" ${dump_flag:-} -S "127.0.0.1:$port" -t "$public" "$router" >"$log" 2>&1 </dev/null &
   else
-    setsid "$mise" --cd "$dir" exec -- "$bin" -S "127.0.0.1:$port" -t "$public" "$router" >"$log" 2>&1 </dev/null &
+    setsid env "${dump_env[@]}" "$mise" --cd "$dir" exec -- "$bin" ${dump_flag:-} -S "127.0.0.1:$port" -t "$public" "$router" >"$log" 2>&1 </dev/null &
   fi
   pid=$!
   printf '%s\n' "$pid" > "$pidfile"

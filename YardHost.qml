@@ -46,6 +46,14 @@ Item {
   property bool logLocked: false
   property string logFor: ""
   property bool logBusy: false
+  property var dumpSites: []
+  property bool dumpsReady: false
+  property string selectedDumpSite: ""
+  property string dumpsFor: ""
+  property var dumpRows: []
+  property string selectedDump: ""
+  property string dumpsPending: ""
+  property bool dumpBusy: false
   property string httpsFor: ""
   property bool httpsOn: false
   property bool httpsHttp: false
@@ -112,7 +120,7 @@ Item {
   function close() { dismissed() }
 
   function cyclePage(delta) {
-    var order = ["start", "apps", "services", "php", "settings"]
+    var order = ["start", "apps", "services", "dumps", "php", "settings"]
     var index = 0
     for (var i = 0; i < order.length; i++) {
       if (order[i] === page) index = i
@@ -1321,6 +1329,168 @@ Item {
     return ""
   }
 
+  function cleanDumpId(value) {
+    var text = String(value || "")
+    if (!/^[0-9]{8}T[0-9]{6}-[a-f0-9]{16}-[0-9]{4}$/.test(text)) return ""
+    return text
+  }
+
+  function dumpPlain(value) {
+    return String(value || "").replace(/[<>&\u0000-\u001f]/g, "").slice(0, 2000)
+  }
+
+  function refreshDumpSites() {
+    if (previewMode) return
+    if (dumpsProc.running) {
+      dumpsPending = "sites"
+      return
+    }
+    dumpsProc.command = [yardProgram(), "dumps"]
+    dumpsProc.running = true
+  }
+
+  function refreshDumps(site) {
+    if (previewMode) return
+    var name = cleanName(site)
+    if (name === "") {
+      dumpsFor = ""
+      dumpRows = []
+      selectedDump = ""
+      return
+    }
+    if (dumpsProc.running) {
+      dumpsPending = name
+      return
+    }
+    dumpsProc.command = [yardProgram(), "dumps", name]
+    dumpsProc.running = true
+  }
+
+  function startDumpDelete(site, id) {
+    var name = cleanName(site)
+    var dumpId = cleanDumpId(id)
+    if (name === "" || dumpId === "" || previewMode || dumpBusy || dumpsDeleteProc.running) return
+    trouble = ""
+    notice = ""
+    dumpBusy = true
+    dumpsDeleteProc.command = [yardProgram(), "dumps-delete", name, dumpId, "--yes"]
+    dumpsDeleteProc.running = true
+  }
+
+  function startDumpDeleteAll(site) {
+    var name = cleanName(site)
+    if (name === "" || previewMode || dumpBusy || dumpsDeleteProc.running) return
+    trouble = ""
+    notice = ""
+    dumpBusy = true
+    dumpsDeleteProc.command = [yardProgram(), "dumps-delete", name, "--all", "--yes"]
+    dumpsDeleteProc.running = true
+  }
+
+  function applyDumpSites(data) {
+    var out = []
+    var list = data.sites || []
+    var current = cleanName(selectedSite)
+    var chosen = cleanName(selectedDumpSite)
+    var haveCurrent = false
+    var haveChosen = false
+    var i
+    for (i = 0; i < list.length && out.length < 40; i++) {
+      var item = list[i]
+      if (!item) continue
+      var name = cleanName(item.name)
+      if (name === "") continue
+      var count = Number(item.count)
+      if (!isFinite(count) || count < 0) count = 0
+      if (count > 40) count = 40
+      out.push({ name: name, count: count })
+      if (name === current) haveCurrent = true
+      if (name === chosen) haveChosen = true
+    }
+    if (current !== "" && !haveCurrent && out.length < 40) {
+      out.unshift({ name: current, count: 0 })
+      if (current === chosen) haveChosen = true
+    }
+    dumpSites = out
+    dumpsReady = true
+    if (chosen === "" || !haveChosen) {
+      selectedDumpSite = current !== "" ? current : (out.length > 0 ? out[0].name : "")
+    }
+    if (selectedDumpSite !== "") refreshDumps(selectedDumpSite)
+  }
+
+  function applyDumpRows(data) {
+    var site = cleanName(data.site)
+    if (site === "" || site !== cleanName(selectedDumpSite)) return
+    dumpsFor = site
+    var out = []
+    var list = data.dumps || []
+    var keep = ""
+    var i
+    for (i = 0; i < list.length && out.length < 40; i++) {
+      var item = list[i]
+      if (!item) continue
+      var id = cleanDumpId(item.id)
+      var request = String(item.request || "")
+      var method = String(item.method || "")
+      var time = String(item.time || "")
+      if (!/^[a-f0-9]{16}$/.test(request)) continue
+      if (!/^[A-Z]{1,8}$/.test(method)) continue
+      if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(time)) continue
+      var path = dumpPlain(item.path)
+      var text = dumpPlain(item.text)
+      if (id === "" || path === "" || text === "") continue
+      out.push({
+        id: id,
+        request: request,
+        method: method,
+        path: path,
+        time: time,
+        text: text
+      })
+      if (id === selectedDump) keep = id
+    }
+    dumpRows = out
+    if (keep !== "") selectedDump = keep
+    else if (out.length > 0) selectedDump = out[0].id
+    else selectedDump = ""
+  }
+
+  function applyDumps(raw) {
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { data = null }
+    var follow = dumpsPending
+    dumpsPending = ""
+    if (data && data.ok === true && data.action === "dumps") {
+      if (data.scope === "index") applyDumpSites(data)
+      else if (data.scope === "site") applyDumpRows(data)
+    }
+    if (follow === "sites") {
+      if (dumpsProc.running) dumpsPending = "sites"
+      else refreshDumpSites()
+    } else if (follow !== "" && follow !== "sites" && follow !== cleanName(selectedDumpSite)) {
+      if (dumpsProc.running) dumpsPending = follow
+      else refreshDumps(follow)
+    }
+  }
+
+  function applyDumpDelete(raw) {
+    dumpBusy = false
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { return }
+    if (!data || data.ok !== true) {
+      var err = data && data.error ? String(data.error) : ""
+      if (err !== "") trouble = err
+      return
+    }
+    if (data.action !== "dumps-delete") return
+    var site = cleanName(data.site)
+    if (data.all === true) notice = strings.t("dumps.deletedAll").arg(site)
+    else notice = strings.t("dumps.deleted")
+    trouble = ""
+    refreshDumpSites()
+  }
+
   function refreshLogs() {
     if (previewMode || logsProc.running) return
     logsProc.command = [yardProgram(), "logs", "--json"]
@@ -1825,6 +1995,22 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyLog(text)
+    }
+  }
+
+  Process {
+    id: dumpsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyDumps(text)
+    }
+  }
+
+  Process {
+    id: dumpsDeleteProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyDumpDelete(text)
     }
   }
 

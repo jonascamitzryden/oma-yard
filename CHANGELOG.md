@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.0-beta.14
+
+- PHP servers Yard starts capture dump() on this computer, tied to the request that made it.
+- The Dumps page shows them for that project. Another project does not see them.
+- Yard keeps the latest 40. Delete asks first and removes the dump from this computer. Nothing is uploaded.
+
 ## v0.1.0-beta.13
 
 - A Git project lists its worktrees under that project. The local name is the project, two dashes, then the branch.

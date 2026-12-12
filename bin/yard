@@ -755,6 +755,7 @@ source "$yard_lib/https.sh"
 source "$yard_lib/create.sh"
 source "$yard_lib/pick.sh"
 source "$yard_lib/worktrees.sh"
+source "$yard_lib/dumps.sh"
 source "$yard_lib/cli.sh"
 
 command_name=${1:-}
@@ -812,6 +813,8 @@ case "$command_name" in
   worktree-create) cmd_worktree_create "$@" ;;
   worktree-remove) cmd_worktree_remove "$@" ;;
   worktree-setup) cmd_worktree_setup "$@" ;;
+  dumps) cmd_dumps "$@" ;;
+  dumps-delete) cmd_dumps_delete "$@" ;;
   alias) cmd_alias "$@" ;;
   unlink) cmd_unlink "$@" ;;
   hide) cmd_hide "$@" ;;
