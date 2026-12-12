@@ -12,6 +12,8 @@ Item {
 
   property bool addOpen: false
   property bool removeOpen: false
+  property bool deleteData: false
+  property bool deleteMail: false
   property string addService: "mysql"
 
   readonly property bool stacked: width > 0 && width < 640
@@ -102,6 +104,46 @@ Item {
     if (!host) return
     host.selectedService = id
     removeOpen = false
+    deleteData = false
+    deleteMail = false
+    dbField.text = ""
+  }
+
+  function isDatabase(id) {
+    return id === "mysql" || id === "mariadb" || id === "postgresql" || id === "mongodb"
+  }
+
+  function canCreateDb(item) {
+    if (!item || item.running !== true) return false
+    return item.id === "mysql" || item.id === "mariadb" || item.id === "postgresql"
+  }
+
+  function healthText(item) {
+    if (!item || !phrases) return ""
+    if (item.health === "healthy") return phrases.t("svc.health.healthy")
+    if (item.health === "down") return phrases.t("svc.health.down")
+    if (item.health === "stopped") return phrases.t("svc.health.stopped")
+    return ""
+  }
+
+  function dataText(item) {
+    if (!item || !phrases) return ""
+    if (item.dataPath) return phrases.t("svc.data").arg(item.dataPath)
+    if (item.id === "mailpit" || isDatabase(item.id)) return phrases.t("svc.dataNone")
+    return ""
+  }
+
+  function portConflictText(item) {
+    if (!item || !phrases || item.running === true || item.portBusy !== true) return ""
+    if (item.portOwner) return phrases.t("svc.portUsed").arg(String(item.port)).arg(item.portOwner)
+    return phrases.t("svc.portBusy").arg(String(item.port))
+  }
+
+  function confirmText(item) {
+    if (!item || !phrases) return ""
+    if (item.id === "mailpit") return phrases.t("svc.removeMail")
+    if (isDatabase(item.id)) return phrases.t("svc.removeData").arg(serviceLabel(item.id))
+    return phrases.t("svc.removeContainer").arg(serviceLabel(item.id))
   }
 
   function versionText(item) {
@@ -131,23 +173,57 @@ Item {
 
   function confirmRemove() {
     if (!host || !current) return
-    host.startServiceRemove(current.id)
+    var mode = ""
+    if (current.id === "mailpit" && deleteMail) mode = "delete-mail"
+    else if (isDatabase(current.id) && deleteData) mode = "delete-data"
+    host.startServiceRemove(current.id, mode)
     removeOpen = false
+    deleteData = false
+    deleteMail = false
+  }
+
+  function submitDatabase() {
+    if (!host || !current || !canCreateDb(current)) return
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,62}$/.test(dbField.text)) return
+    host.startServiceDb(current.id, dbField.text)
   }
 
   Connections {
     target: root.host
-    function onServicesChanged() { root.syncAdd(false) }
+    function onServicesChanged() {
+      root.syncAdd(false)
+      if (root.host) root.host.refreshServiceLogs()
+    }
     function onPort3306Changed() { root.syncAdd(false) }
-    function onSelectedServiceChanged() { root.syncAdd(true) }
+    function onSelectedServiceChanged() {
+      root.syncAdd(true)
+      root.removeOpen = false
+      root.deleteData = false
+      root.deleteMail = false
+      if (root.host) root.host.refreshServiceLogs()
+    }
   }
 
-  Component.onCompleted: syncAdd(true)
+  Component.onCompleted: {
+    syncAdd(true)
+    if (host) host.refreshServiceLogs()
+  }
 
   Item {
     id: listPane
     width: root.stacked ? parent.width : Math.min(260, Math.round(parent.width * 0.42))
-    height: root.stacked ? Math.round(parent.height * 0.5) : parent.height
+    // A narrow tile splits the page in half. Opening removal needs the
+    // checkbox and confirm button above the footer, so the list yields
+    // whatever space that block measures.
+    height: {
+      if (!root.stacked) return parent.height
+      if (root.removeOpen && root.current !== null) {
+        let need = confirmColumn.y + confirmColumn.implicitHeight + Style.space(16)
+        let room = parent.height - need - Style.space(12) - 1
+        return Math.max(Style.space(96), Math.min(listColumn.implicitHeight, room))
+      }
+      return Math.round(parent.height * 0.5)
+    }
 
     Flickable {
       id: listFlick
@@ -363,6 +439,11 @@ Item {
       contentWidth: width
       contentHeight: detailColumn.implicitHeight
       clip: true
+
+      Connections {
+        target: root
+        function onStackedChanged() { detailFlick.contentY = 0 }
+      }
       boundsBehavior: Flickable.StopAtBounds
       flickableDirection: Flickable.VerticalFlick
       interactive: contentHeight > height
@@ -399,6 +480,160 @@ Item {
         }
 
         PlainText {
+          visible: {
+            var item = root.current
+            var health = item ? item.health : ""
+            return health !== ""
+          }
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: {
+            var item = root.current
+            var health = item ? item.health : ""
+            return root.healthText(item)
+          }
+          color: root.current && root.current.health === "down" ? Commons.Color.warning : Qt.darker(Commons.Color.popups.text, 1.15)
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        PlainText {
+          visible: {
+            var item = root.current
+            var path = item ? item.dataPath : ""
+            return root.dataText(item) !== ""
+          }
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: {
+            var item = root.current
+            var path = item ? item.dataPath : ""
+            return root.dataText(item)
+          }
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        PlainText {
+          visible: {
+            var item = root.current
+            var busy = item ? item.portBusy : false
+            var owner = item ? item.portOwner : ""
+            return root.portConflictText(item) !== ""
+          }
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: {
+            var item = root.current
+            var busy = item ? item.portBusy : false
+            var owner = item ? item.portOwner : ""
+            return root.portConflictText(item)
+          }
+          color: Commons.Color.warning
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Row {
+          spacing: Style.space(6)
+          visible: root.current && root.current.controllable
+
+          Button {
+            text: root.current && root.current.running
+                  ? (root.phrases ? root.phrases.t("svc.stop") : "")
+                  : (root.phrases ? root.phrases.t("svc.start") : "")
+            bordered: false
+            selected: true
+            enabled: root.host && !root.host.busy
+            onClicked: {
+              if (!root.current) return
+              root.host.startService(root.current.running ? "stop" : "start", root.current.id)
+            }
+          }
+          Button {
+            text: root.phrases ? root.phrases.t("svc.restart") : ""
+            bordered: false
+            enabled: root.host && !root.host.busy
+            onClicked: {
+              if (!root.current) return
+              root.host.startService("restart", root.current.id)
+            }
+          }
+          Button {
+            visible: root.current && root.current.id === "mailpit" && root.current.running
+            text: root.phrases ? root.phrases.t("svc.open") : ""
+            bordered: false
+            enabled: root.host && !root.host.busy
+            onClicked: root.host.startService("open", "mailpit")
+          }
+        }
+
+        Button {
+          visible: root.current !== null
+          text: root.phrases ? root.phrases.t("svc.remove") : ""
+          bordered: false
+          selected: root.removeOpen
+          fontSize: Style.font.bodySmall
+          enabled: root.host && !root.host.busy
+          onClicked: {
+            root.deleteData = false
+            root.deleteMail = false
+            root.removeOpen = !root.removeOpen
+            if (root.removeOpen) detailFlick.contentY = 0
+          }
+        }
+
+        Column {
+          id: confirmColumn
+          visible: root.removeOpen && root.current !== null
+          width: parent.width
+          spacing: Style.space(6)
+
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.confirmText(root.current)
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Item {
+            width: parent.width
+            implicitHeight: deleteLabel.implicitHeight
+            visible: root.current && (root.current.id === "mailpit" || root.isDatabase(root.current.id))
+
+            PlainText {
+              id: deleteLabel
+              width: parent.width - deleteBox.implicitWidth - Style.space(12)
+              wrapMode: Text.WordWrap
+              text: {
+                if (!root.current || !root.phrases) return ""
+                if (root.current.id === "mailpit") return root.phrases.t("svc.deleteMail")
+                return root.phrases.t("svc.deleteData")
+              }
+              font.pixelSize: Style.font.bodySmall
+            }
+            CheckBox {
+              id: deleteBox
+              anchors.right: parent.right
+              anchors.top: parent.top
+              checked: root.current && root.current.id === "mailpit" ? root.deleteMail : root.deleteData
+              enabled: root.host && !root.host.busy
+              onClicked: {
+                if (!root.current) return
+                if (root.current.id === "mailpit") root.deleteMail = checked
+                else root.deleteData = checked
+              }
+            }
+          }
+
+          Button {
+            text: root.phrases ? root.phrases.t("svc.remove") : ""
+            bordered: false
+            selected: true
+            fontSize: Style.font.bodySmall
+            enabled: root.host && !root.host.busy
+            onClicked: root.confirmRemove()
+          }
+        }
+
+        PlainText {
           visible: root.versionText(root.current) !== ""
           text: root.versionText(root.current)
           font.pixelSize: Style.font.bodySmall
@@ -423,31 +658,6 @@ Item {
             return root.phrases.t("svc.autostart")
           }
           font.pixelSize: Style.font.bodySmall
-        }
-
-        Row {
-          spacing: Style.space(6)
-          visible: root.current && root.current.controllable
-
-          Button {
-            text: root.current && root.current.running
-                  ? (root.phrases ? root.phrases.t("svc.stop") : "")
-                  : (root.phrases ? root.phrases.t("svc.start") : "")
-            bordered: false
-            selected: true
-            enabled: root.host && !root.host.busy
-            onClicked: {
-              if (!root.current) return
-              root.host.startService(root.current.running ? "stop" : "start", root.current.id)
-            }
-          }
-          Button {
-            visible: root.current && root.current.id === "mailpit" && root.current.running
-            text: root.phrases ? root.phrases.t("svc.open") : ""
-            bordered: false
-            enabled: root.host && !root.host.busy
-            onClicked: root.host.startService("open", "mailpit")
-          }
         }
 
         PlainText {
@@ -503,40 +713,64 @@ Item {
           }
         }
 
-        Button {
-          visible: root.current !== null
-          text: root.phrases ? root.phrases.t("svc.remove") : ""
-          bordered: false
-          selected: root.removeOpen
-          fontSize: Style.font.bodySmall
-          enabled: root.host && !root.host.busy
-          onClicked: root.removeOpen = !root.removeOpen
-        }
-
         Column {
-          visible: root.removeOpen && root.current !== null
+          visible: root.canCreateDb(root.current)
           width: parent.width
           spacing: Style.space(6)
 
           PlainText {
             width: parent.width
             wrapMode: Text.WordWrap
-            text: {
-              if (!root.current || !root.phrases) return ""
-              if (root.current.id === "mailpit") return root.phrases.t("svc.removeMail")
-              return root.phrases.t("svc.removeData").arg(root.serviceLabel(root.current.id))
-            }
-            font.pixelSize: Style.font.bodySmall
+            text: root.phrases ? root.phrases.t("svc.createDbHint") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
           }
 
-          Button {
-            text: root.phrases ? root.phrases.t("svc.remove") : ""
-            bordered: false
-            selected: true
-            fontSize: Style.font.bodySmall
-            enabled: root.host && !root.host.busy
-            onClicked: root.confirmRemove()
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            TextField {
+              id: dbField
+              width: Math.max(Style.space(120), parent.width - createDbButton.implicitWidth - parent.spacing)
+              enabled: root.host && !root.host.busy
+              placeholderText: root.phrases ? root.phrases.t("svc.createDbName") : ""
+              validator: RegularExpressionValidator { regularExpression: /^[A-Za-z][A-Za-z0-9_]{0,62}$/ }
+              onAccepted: root.submitDatabase()
+            }
+
+            Button {
+              id: createDbButton
+              text: root.phrases ? root.phrases.t("svc.createDb") : ""
+              bordered: true
+              fontSize: Style.font.bodySmall
+              enabled: root.host && !root.host.busy && dbField.acceptableInput
+              onClicked: root.submitDatabase()
+            }
           }
+        }
+
+        PlainText {
+          visible: root.current !== null
+          text: root.phrases ? root.phrases.t("svc.logs") : ""
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+        }
+
+        PlainText {
+          visible: root.current !== null
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: {
+            var locked = root.host ? root.host.serviceLogsLocked : false
+            var lines = root.host ? root.host.serviceLogs : []
+            if (!root.phrases) return ""
+            if (locked === true) return root.phrases.t("svc.logsLocked")
+            if (!lines || !lines.length) return root.phrases.t("svc.logsEmpty")
+            return lines.join("\n")
+          }
+          color: Qt.darker(Commons.Color.popups.text, 1.2)
+          font.pixelSize: Style.font.caption
         }
       }
     }

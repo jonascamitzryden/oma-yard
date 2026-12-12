@@ -32,6 +32,9 @@ Item {
   property var services: []
   property bool servicesReady: false
   property bool port3306: false
+  property var serviceLogs: []
+  property bool serviceLogsLocked: false
+  property string serviceLogsFor: ""
   property string requestedRuntime: ""
   property var phpini: ({ memory: "", upload: "", post: "", ini: "", version: "" })
   property bool phpReady: false
@@ -61,8 +64,10 @@ Item {
     if (busyKind === "dev") return strings.t("card.starting").arg(busyName)
     if (busyKind === "dev-stop") return strings.t("card.stopping").arg(busyName)
     if (busyKind === "service") return strings.t("card.serviceBusy").arg(busyName)
+    if (busyKind === "service-restart") return strings.t("svc.restarting").arg(busyName)
     if (busyKind === "service-install") return strings.t("svc.installing").arg(busyName)
     if (busyKind === "service-remove") return strings.t("svc.removing").arg(busyName)
+    if (busyKind === "service-db") return strings.t("svc.creatingDb").arg(busyName)
     if (busyKind === "setup-check") return strings.t("apps.checkingMigrations").arg(busyName)
     if (busyKind === "migrate") return strings.t("apps.openingMigrationTerminal").arg(busyName)
     if (busyKind === "project-action") return strings.t("apps.openingProjectTerminal").arg(busyName)
@@ -115,6 +120,11 @@ Item {
   function cleanCreateName(value) {
     var text = String(value || "")
     return /^[A-Za-z][A-Za-z0-9-]{0,80}$/.test(text) ? text : ""
+  }
+
+  function cleanDbName(value) {
+    var text = String(value || "")
+    return /^[A-Za-z][A-Za-z0-9_]{0,62}$/.test(text) ? text : ""
   }
 
   function createKindOk(kind) {
@@ -252,6 +262,10 @@ Item {
       return true
     if (/^(PHP|Node\.js|Go|Rust) [0-9]+(\.[0-9]+){0,3} is not installed\.$/.test(text))
       return true
+    if (/^Port [0-9]+ is used by [A-Za-z0-9_.-]{1,32}\.$/.test(text))
+      return true
+    if (/^Port [0-9]+ is already in use\.$/.test(text))
+      return true
     switch (text) {
       case "invalid name":
       case "invalid path":
@@ -265,6 +279,11 @@ Item {
       case "A folder with that name is already in ~/Projects.":
       case "Yard is already creating an application.":
       case "Install the Laravel CLI first.":
+      case "the database client is not installed":
+      case "that service cannot create a database":
+      case "that service is not running":
+      case "Use a database name that starts with a letter. Letters, numbers, and underscores only.":
+      case "could not delete the mail":
         return true
     }
     return false
@@ -589,6 +608,10 @@ Item {
       if (!/^[0-9a-f]{32}$/.test(secret)) secret = ""
       var release = String(item.release || "")
       if (!/^[A-Za-z0-9.]{1,16}$/.test(release)) release = ""
+      var health = String(item.health || "")
+      if (health !== "healthy" && health !== "stopped" && health !== "down") health = ""
+      var portOwner = String(item.portOwner || "")
+      if (!/^[A-Za-z0-9_.-]{1,32}$/.test(portOwner)) portOwner = ""
       next.push({
         id: id,
         group: item.group,
@@ -601,7 +624,11 @@ Item {
         controllable: item.controllable === true,
         autostart: item.autostart === true,
         port: port,
-        extraPort: extra
+        extraPort: extra,
+        health: health,
+        dataPath: cleanPath(item.dataPath),
+        portOwner: portOwner,
+        portBusy: item.portBusy === true
       })
     }
     services = next
@@ -1063,8 +1090,9 @@ Item {
 
   function startService(action, id) {
     var service = cleanId(id)
-    if (service === "" || (action !== "start" && action !== "stop" && action !== "open")) return
-    if (!beginJob("service", serviceName(service))) return
+    if (service === "" || (action !== "start" && action !== "stop" && action !== "open" && action !== "restart")) return
+    var kind = action === "restart" ? "service-restart" : "service"
+    if (!beginJob(kind, serviceName(service))) return
     jobProc.command = [yardProgram(), "service", action, service]
     jobProc.running = true
   }
@@ -1079,14 +1107,59 @@ Item {
     jobProc.running = true
   }
 
-  function startServiceRemove(id) {
+  function startServiceRemove(id, mode) {
     var service = cleanId(id)
     if (service === "") return
+    var flag = String(mode || "")
+    if (flag !== "" && flag !== "delete-data" && flag !== "delete-mail") return
     var label = serviceName(service)
     if (!label || label === "svc.name." + service) return
     if (!beginJob("service-remove", label)) return
-    jobProc.command = [yardProgram(), "service-remove", service]
+    if (flag === "") jobProc.command = [yardProgram(), "service-remove", service]
+    else jobProc.command = [yardProgram(), "service-remove", service, flag]
     jobProc.running = true
+  }
+
+  function startServiceDb(id, name) {
+    var service = cleanId(id)
+    var db = cleanDbName(name)
+    if (service !== "mysql" && service !== "mariadb" && service !== "postgresql") return
+    if (db === "" || !beginJob("service-db", db)) return
+    jobProc.command = [yardProgram(), "service-db", service, db]
+    jobProc.running = true
+  }
+
+  function refreshServiceLogs() {
+    if (previewMode) return
+    var id = cleanId(selectedService)
+    serviceLogsFor = id
+    if (id === "") {
+      serviceLogs = []
+      serviceLogsLocked = false
+      return
+    }
+    if (serviceLogsProc.running) return
+    serviceLogsProc.command = [yardProgram(), "service-logs", id]
+    serviceLogsProc.running = true
+  }
+
+  function applyServiceLogs(raw) {
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { return }
+    if (!data || data.ok !== true || data.action !== "service-logs") return
+    var id = cleanId(data.id)
+    if (id === "" || id !== serviceLogsFor) {
+      if (!serviceLogsProc.running) refreshServiceLogs()
+      return
+    }
+    var lines = []
+    var list = data.lines || []
+    for (var i = 0; i < list.length && lines.length < 40; i++) {
+      var line = plain(list[i])
+      if (line !== "") lines.push(line)
+    }
+    serviceLogs = lines
+    serviceLogsLocked = data.locked === true
   }
 
   function begin(kind, tool, version) {
@@ -1367,10 +1440,15 @@ Item {
         : strings.t("card.unstarred").arg(starred)
       return
     }
+    if (data.action === "service-db") {
+      notice = strings.t("svc.createdDb").arg(cleanDbName(data.name))
+      return
+    }
     if (data.action === "service" || data.action === "service-install" || data.action === "service-remove") {
       var serviceId = cleanId(data.id)
       if (data.action === "service-install") notice = strings.t("svc.installed").arg(serviceName(serviceId))
       else if (data.action === "service-remove") notice = strings.t("svc.removed").arg(serviceName(serviceId))
+      else if (data.restarted === true) notice = strings.t("svc.restarted").arg(serviceName(serviceId))
       else if (data.running === true) notice = strings.t("card.started").arg(serviceName(serviceId))
       else notice = strings.t("card.stopped").arg(serviceName(serviceId))
       refreshServices()
@@ -1409,6 +1487,14 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyServices(text)
+    }
+  }
+
+  Process {
+    id: serviceLogsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyServiceLogs(text)
     }
   }
 

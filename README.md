@@ -232,7 +232,7 @@ infrastructure.
 
 | Service | Port | Notes |
 | --- | --- | --- |
-| Mailpit | `8025` web UI, `1025` SMTP | systemd user service; removing it deletes caught mail |
+| Mailpit | `8025` web UI, `1025` SMTP | systemd user service; a new install listens on 127.0.0.1 |
 | MySQL 8.4 | `3306` | Docker; root user with no password |
 | MariaDB 11.8 | `3306` | Docker; root user with no password |
 | PostgreSQL 18 | `5432` | Docker; `postgres` user, local connections trusted |
@@ -245,9 +245,15 @@ infrastructure.
 
 MySQL and MariaDB both use port `3306`, so only one can run at a time. Redis and Valkey both use port `6379`, so only one can run at a time.
 
-Mailpit is downloaded from its GitHub releases, verified, and run with a systemd user unit. Docker services use `--restart unless-stopped`, so they return when Docker starts. Meilisearch's key is stored in Yard's private state directory, not written into a project.
+Mailpit is downloaded from its GitHub releases, verified, and run with a systemd user unit. A new install listens on `127.0.0.1` and stores caught mail in Yard's private state directory. Docker services use `--restart unless-stopped`, so they return when Docker starts. MySQL, MariaDB, PostgreSQL, and MongoDB store their files in that same private directory. Meilisearch's key is stored there too, not written into a project.
 
-Services can persist data. Removing a container removes its container data. Removing Mailpit deletes the mail it caught. The Services pane calls this out before removal.
+The service detail shows whether the port answers, where the data is, the latest log lines, and Restart. Install, Start, Stop, and Remove stay.
+
+Removing a database keeps its files unless you check Delete the database files. Removing Mailpit keeps caught mail unless you check Delete caught mail. Those choices are separate. Other services remove the container. The Services pane asks before it removes anything.
+
+Creating a database is limited to PostgreSQL, MySQL, and MariaDB. Yard connects to `127.0.0.1` with the development credentials shown on the service. It does not create databases on any other host.
+
+If a port is already taken, Yard names the process that has it and stops. It does not stop a process it did not start.
 
 The credentials above are development defaults. Do not expose these services to a network or use them for production data.
 
@@ -486,7 +492,7 @@ rm -rf ~/.config/omarchy/yard.json ~/.local/state/yard
 
 Adjust those paths if you set `XDG_CONFIG_HOME` or `XDG_STATE_HOME`.
 
-`front uninstall` keeps nginx and dnsmasq packages, logs, project files, and containers. Removing a service is what deletes its container data.
+`front uninstall` keeps nginx and dnsmasq packages, logs, project files, and containers. Removing a database or Mailpit keeps its data unless you choose to delete it.
 
 ## License
 
