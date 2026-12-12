@@ -754,13 +754,16 @@ source "$yard_lib/front.sh"
 source "$yard_lib/https.sh"
 source "$yard_lib/create.sh"
 source "$yard_lib/pick.sh"
+source "$yard_lib/cli.sh"
 
 command_name=${1:-}
-[[ -n "$command_name" ]] || die "missing command"
+if [[ -z "$command_name" || "$command_name" == help || "$command_name" == --help || "$command_name" == -h ]]; then
+  cmd_help
+  exit 0
+fi
 shift
 case "$command_name" in
-  status) cmd_status "$@" ;;
-  sites) cmd_sites "$@" ;;
+  status|sites|start|stop|browser|services|runtimes|logs) cli_public "$command_name" "$@" ;;
   isolate) cmd_isolate "$@" ;;
   unisolate) cmd_unisolate "$@" ;;
   use) cmd_use "$@" ;;
@@ -769,20 +772,17 @@ case "$command_name" in
   open) cmd_open "$@" ;;
   dev-stop) cmd_dev_stop "$@" ;;
   dev-start) cmd_dev_start "$@" ;;
-  browser) cmd_browser "$@" ;;
   setup-check) cmd_setup_check "$@" ;;
   migrate-terminal) cmd_migrate_terminal "$@" ;;
   project-action) cmd_project_action "$@" ;;
   front-terminal) cmd_front_terminal "$@" ;;
   star) cmd_star "$@" ;;
   phpini) cmd_phpini "$@" ;;
-  services) cmd_services "$@" ;;
   service) cmd_service "$@" ;;
   service-install) cmd_service_install "$@" ;;
   service-remove) cmd_service_remove "$@" ;;
   service-logs) cmd_service_logs "$@" ;;
   service-db) cmd_service_db "$@" ;;
-  logs) cmd_logs "$@" ;;
   log) cmd_log "$@" ;;
   log-clear) cmd_log_clear "$@" ;;
   settings) cmd_settings "$@" ;;
@@ -811,5 +811,8 @@ case "$command_name" in
   unlink) cmd_unlink "$@" ;;
   hide) cmd_hide "$@" ;;
   show) cmd_show "$@" ;;
-  *) die "unknown command" ;;
+  *)
+    CLI_PUBLIC=1
+    cli_usage "unknown command"
+    ;;
 esac

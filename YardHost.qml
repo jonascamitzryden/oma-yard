@@ -371,7 +371,7 @@ Item {
 
   function refresh() {
     if (previewMode || statusProc.running) return
-    statusProc.command = [yardProgram(), "status"]
+    statusProc.command = [yardProgram(), "runtimes", "--json"]
     statusProc.running = true
   }
 
@@ -382,7 +382,7 @@ Item {
       return
     }
     sitesRefreshPending = false
-    sitesProc.command = [yardProgram(), "sites"]
+    sitesProc.command = [yardProgram(), "sites", "--json"]
     sitesProc.running = true
   }
 
@@ -410,7 +410,7 @@ Item {
 
   function refreshServices() {
     if (previewMode || servicesProc.running) return
-    servicesProc.command = [yardProgram(), "services"]
+    servicesProc.command = [yardProgram(), "services", "--json"]
     servicesProc.running = true
   }
 
@@ -888,7 +888,7 @@ Item {
     if (site === "" || (kind !== "browser" && kind !== "editor" && kind !== "terminal" && kind !== "folder")) return
     if (!beginJob("open", site)) return
     jobProc.command = kind === "browser"
-      ? [yardProgram(), "browser", site]
+      ? [yardProgram(), "browser", "--json", site]
       : [yardProgram(), "open", site, kind]
     jobProc.running = true
   }
@@ -1214,7 +1214,7 @@ Item {
 
   function refreshLogs() {
     if (previewMode || logsProc.running) return
-    logsProc.command = [yardProgram(), "logs"]
+    logsProc.command = [yardProgram(), "logs", "--json"]
     logsProc.running = true
   }
 

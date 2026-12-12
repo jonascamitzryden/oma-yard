@@ -471,6 +471,40 @@ Check for a port conflict first, then read the error shown in Yard. Removing a s
 
 Update checks need network access to GitHub. Offline checks report an unavailable result and do not change anything. Automatic checking is optional and runs at most once per day.
 
+## Commands
+
+These commands are the stable command line. A terminal prints short sentences. `--json` prints one JSON object. `--text` forces the sentences when the output is a pipe. Exit 0 means success, 1 means the command failed, and 2 means a usage error. Yard does not run an arbitrary shell command. The window uses `--json`. Other `yard` commands belong to the window and are not a stable script interface.
+
+```bash
+yard help
+yard status
+yard sites
+yard start <project>
+yard stop <project>
+yard browser <project>
+yard services
+yard runtimes
+yard logs
+```
+
+`yard sites` refreshes the front-door files in Yard's state directory. It does not change Wi-Fi DNS.
+
+`status` reports how many projects are listed, how many of those Yard is running, how many services are installed, and whether the front door is on. Its JSON fields are `ok`, `action`, `projects`, `running`, `services`, and `front`.
+
+`sites` lists each project. Its JSON fields are `ok`, `roots`, and `sites`. Each site includes `name`, `path`, `missing`, `linked`, `hidden`, `holds`, `lang`, `port`, `devPort`, `hasFront`, and `hasDev`. Other fields may be present. The sentence uses the same words as Applications when those fields are enough: Missing, Name held, Setup required, Running without a browser URL, Running, Ready, or Ready to configure. Setup required follows the composer, npm, and build fields, and a missing local database for Laravel Go or Rust. It does not run the migration check, so that line can differ from the window. Failed is only shown in the window, after a start that exits.
+
+`start` and `stop` start and stop the server Yard owns for that project. `start` JSON includes `ok`, `action` (`start`), and `site`, plus `port` for a PHP site or `dev`, `kind`, and `finished` for a dev server. `stop` JSON includes `ok`, `action` (`stop`), and `site`. It may also include `kind`.
+
+`browser` opens the project URL. Its JSON fields are `ok`, `action` (`browser`), `site`, and `port`.
+
+`services` lists installed services. Each item includes `id`, `health`, `running`, `port`, and `dataPath`.
+
+`runtimes` lists installed languages. Its JSON fields are `ok`, `mise`, and `languages`. Each language includes `id`, `label`, `active`, `source`, and `installed`. `source` is `mise`, `system`, or `none`.
+
+`logs` lists the logs Yard already collects. Each item includes `id`, `title`, `place`, `owned`, and `exists`. A missing file stays in the list.
+
+A failed command prints `ok` false and `error` when `--json` is set. A usage error does the same and exits 2.
+
 ## Development
 
 Run the local checks from the repository root:

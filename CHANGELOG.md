@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.0-beta.12
+
+- The commands yard status, sites, start, stop, browser, services, runtimes, and logs are the stable command line.
+- A terminal prints short sentences. --json prints one JSON object. --text forces the sentences.
+- Exit 0 on success, 1 when the command fails, and 2 on a usage error.
+- Yard does not run an arbitrary shell command.
+
 ## v0.1.0-beta.11
 
 - A PHP site that holds its .test name can turn HTTPS on. Yard asks before it trusts a certificate or changes nginx.
