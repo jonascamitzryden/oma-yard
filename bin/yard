@@ -81,7 +81,7 @@ retype_error() {
   [[ "$1" =~ ^Port[[:space:]][0-9]+[[:space:]]is[[:space:]]used[[:space:]]by[[:space:]][A-Za-z0-9_.-]{1,32}\.$ ]] && return 0
   [[ "$1" =~ ^Port[[:space:]][0-9]+[[:space:]]is[[:space:]]already[[:space:]]in[[:space:]]use\.$ ]] && return 0
   case "$1" in
-    "invalid name" | "invalid path" | "that name is already in use." | "that folder is not a project." | "the list is full." | "the hidden list is full." | "unknown project" | "this project has no public/index.php." | "Use a name that starts with a letter. Letters, numbers, and dashes only." | "A folder with that name is already in ~/Projects." | "Yard is already creating an application." | "Install the Laravel CLI first." | "the database client is not installed" | "that service cannot create a database" | "that service is not running" | "Use a database name that starts with a letter. Letters, numbers, and underscores only." | "could not delete the mail" | "Yard does not own that log." | "that log is not there" | "unknown log") return 0 ;;
+    "invalid name" | "invalid path" | "that name is already in use." | "that folder is not a project." | "the list is full." | "the hidden list is full." | "unknown project" | "this project has no public/index.php." | "Use a name that starts with a letter. Letters, numbers, and dashes only." | "A folder with that name is already in ~/Projects." | "Yard is already creating an application." | "Install the Laravel CLI first." | "the database client is not installed" | "that service cannot create a database" | "that service is not running" | "Use a database name that starts with a letter. Letters, numbers, and underscores only." | "could not delete the mail" | "Yard does not own that log." | "that log is not there" | "unknown log" | "That site is not on the front door." | "The certificate was not trusted. HTTP is unchanged." | "nginx did not accept the HTTPS server. HTTP is unchanged." | "Port 443 is not free." | "That certificate is not for this name." | "The certificate for this name is missing. HTTP is unchanged.") return 0 ;;
   esac
   return 1
 }
@@ -751,6 +751,7 @@ source "$yard_lib/logs.sh"
 source "$yard_lib/settings.sh"
 source "$yard_lib/updates.sh"
 source "$yard_lib/front.sh"
+source "$yard_lib/https.sh"
 source "$yard_lib/create.sh"
 source "$yard_lib/pick.sh"
 
@@ -790,6 +791,9 @@ case "$command_name" in
   window) cmd_window "$@" ;;
   ensure) cmd_ensure "$@" ;;
   front) cmd_front "$@" ;;
+  https-status) cmd_https_status "$@" ;;
+  https-on) cmd_https_on "$@" ;;
+  https-off) cmd_https_off "$@" ;;
   install) cmd_install "$@" ;;
   lang-add) cmd_lang_add "$@" ;;
   remove) cmd_remove "$@" ;;

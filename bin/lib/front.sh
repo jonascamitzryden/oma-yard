@@ -99,6 +99,10 @@ EOF
         '}'
     done < <(scan_site_rows)
   } > "$nginx"
+  if ! https_append_marked "$nginx"; then
+    rm -f "$nginx"
+    return 1
+  fi
   place_file "$nginx" "$state/nginx/sites.conf" || return 1
 }
 

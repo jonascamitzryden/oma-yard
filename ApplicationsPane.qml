@@ -32,6 +32,14 @@ Item {
   property bool picking: false
   property bool pickHandled: false
   property string pickPurpose: ""
+  property string httpsArm: ""
+  onCurrentChanged: {
+    var site = current && current.name ? String(current.name) : ""
+    if (host && site !== "" && site === host.httpsFor) return
+    httpsArm = ""
+    if (host) host.refreshHttps(site)
+  }
+
   readonly property bool quickStart: {
     if (!host || host.sitesKnown !== true) return false
     if (!host.sites || host.sites.length === 0) return true
@@ -503,6 +511,7 @@ Item {
     width: root.stacked ? parent.width : Math.min(260, Math.round(parent.width * 0.42))
     height: {
       if (!root.stacked) return parent.height
+      if (root.httpsArm !== "") return Math.round(parent.height * 0.32)
       if (root.quickStart && root.listedCount === 0)
         return Math.min(Math.round(parent.height * 0.46), listColumn.implicitHeight)
       return Math.round(parent.height * 0.5)
@@ -769,6 +778,10 @@ Item {
     Flickable {
       id: detailFlick
       anchors.fill: parent
+      Connections {
+        target: root
+        function onHttpsArmChanged() { detailFlick.contentY = 0 }
+      }
       contentWidth: width
       contentHeight: detailColumn.implicitHeight
       clip: true
@@ -972,6 +985,121 @@ Item {
             color: root.current && root.current.holds === false ? Commons.Color.warning : Qt.darker(Commons.Color.popups.text, 1.25)
             font.pixelSize: Style.font.caption
           }
+          Column {
+            id: httpsColumn
+            visible: root.currentVisible && root.current && root.current.holds !== false && root.current.hasFront === true
+            width: parent.width
+            spacing: Style.space(4)
+
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: {
+                var site = root.current ? root.current.name : ""
+                var forName = root.host ? root.host.httpsFor : ""
+                var on = root.host ? root.host.httpsOn : false
+                var http = root.host ? root.host.httpsHttp : false
+                var cert = root.host ? root.host.httpsCert : ""
+                var trouble = root.host ? root.host.httpsTrouble : ""
+                if (!root.phrases) return ""
+                if (forName !== site) return root.phrases.t("apps.httpsReading")
+                if (trouble !== "") return trouble
+                if (!http) return root.phrases.t("apps.httpsNotFront")
+                if (on) return root.phrases.t("apps.httpsOn")
+                if (cert === "ready") return root.phrases.t("apps.httpsCertReady")
+                return root.phrases.t("apps.httpsOff")
+              }
+              color: {
+                var site = root.current ? root.current.name : ""
+                var forName = root.host ? root.host.httpsFor : ""
+                var trouble = root.host ? root.host.httpsTrouble : ""
+                var http = root.host ? root.host.httpsHttp : false
+                if (forName === site && (trouble !== "" || !http)) return Commons.Color.warning
+                return Qt.darker(Commons.Color.popups.text, 1.25)
+              }
+              font.pixelSize: Style.font.caption
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              visible: {
+                var site = root.current ? root.current.name : ""
+                var forName = root.host ? root.host.httpsFor : ""
+                var on = root.host ? root.host.httpsOn : false
+                return on && forName === site
+              }
+              text: root.phrases ? root.phrases.t("apps.httpsOnly") : ""
+              color: Qt.darker(Commons.Color.popups.text, 1.25)
+              font.pixelSize: Style.font.caption
+            }
+            Button {
+              visible: root.httpsArm === "" && !(root.host && root.host.httpsOn === true && root.host.httpsFor === (root.current ? root.current.name : ""))
+              text: root.phrases ? root.phrases.t("apps.httpsTurnOn") : ""
+              bordered: false
+              fontSize: Style.font.caption
+              enabled: {
+                var site = root.current ? root.current.name : ""
+                var forName = root.host ? root.host.httpsFor : ""
+                var http = root.host ? root.host.httpsHttp : false
+                return root.host && !root.host.busy && http && forName === site
+              }
+              onClicked: root.httpsArm = "on"
+            }
+            Button {
+              visible: root.httpsArm === "" && root.host && root.host.httpsOn === true && root.host.httpsFor === (root.current ? root.current.name : "")
+              text: root.phrases ? root.phrases.t("apps.httpsTurnOff") : ""
+              bordered: false
+              fontSize: Style.font.caption
+              enabled: root.host && !root.host.busy
+              onClicked: root.httpsArm = "off"
+            }
+            Column {
+              id: httpsConfirm
+              visible: root.httpsArm !== ""
+              width: parent.width
+              spacing: Style.space(6)
+
+              PlainText {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: {
+                  var site = root.current ? root.current.name : ""
+                  var trust = root.host ? root.host.httpsTrust : false
+                  if (!root.phrases) return ""
+                  if (root.httpsArm === "off") return root.phrases.t("apps.httpsConfirmOff")
+                  if (trust) return root.phrases.t("apps.httpsConfirmTrust").arg(site)
+                  return root.phrases.t("apps.httpsConfirmKnown").arg(site)
+                }
+                font.pixelSize: Style.font.bodySmall
+              }
+              Flow {
+                width: parent.width
+                spacing: Style.space(8)
+
+                Button {
+                  text: root.httpsArm === "off"
+                        ? (root.phrases ? root.phrases.t("apps.httpsStop") : "")
+                        : (root.phrases ? root.phrases.t("apps.httpsUse") : "")
+                  bordered: false
+                  selected: true
+                  fontSize: Style.font.bodySmall
+                  enabled: root.host && !root.host.busy && root.current
+                  onClicked: {
+                    var mode = root.httpsArm
+                    var site = root.current ? root.current.name : ""
+                    root.httpsArm = ""
+                    if (root.host) root.host.startHttps(site, mode)
+                  }
+                }
+                Button {
+                  text: root.phrases ? root.phrases.t("apps.httpsCancel") : ""
+                  bordered: false
+                  fontSize: Style.font.bodySmall
+                  onClicked: root.httpsArm = ""
+                }
+              }
+            }
+          }
           PlainText {
             width: parent.width
             wrapMode: Text.WordWrap
@@ -1125,6 +1253,15 @@ Item {
           wrapMode: Text.WordWrap
           text: root.phrases ? root.phrases.t("apps.missing") : ""
           color: Qt.darker(Commons.Color.popups.text, 1.35)
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        PlainText {
+          visible: root.currentVisible && root.current.devKind === "ts"
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("apps.httpsVite") : ""
+          color: Qt.darker(Commons.Color.popups.text, 1.25)
           font.pixelSize: Style.font.bodySmall
         }
 

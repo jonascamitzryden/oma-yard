@@ -45,7 +45,7 @@ Applications scans folders containing `artisan`, `composer.json`, `Cargo.toml`, 
 
 Go and Rust projects use specific layouts: Go needs a root `go.mod` and `main.go`; Rust needs `Cargo.toml` and `src/main.rs`. Start runs `go run .` or `cargo run` in a process group Yard owns. If Yard detects a loopback listener in the project folder, Browser opens it. Otherwise the project shows **Running · No browser URL** and Browser stays disabled. If the program listens on all interfaces, Yard warns you to bind it to `127.0.0.1`.
 
-TypeScript, React, and Vue projects are Vite applications. TypeScript uses the `vanilla-ts` template, React uses `react-ts`, and Vue uses `vue-ts`. A standalone Node project needs a `package.json` `dev` script, a Vite dependency, and installed `node_modules` before Start appears. Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite URL once the listener appears.
+TypeScript, React, and Vue projects are Vite applications. TypeScript uses the `vanilla-ts` template, React uses `react-ts`, and Vue uses `vue-ts`. A standalone Node project needs a `package.json` `dev` script, a Vite dependency, and installed `node_modules` before Start appears. Start runs `npm run dev -- --host 127.0.0.1` and Browser opens the Vite URL once the listener appears. Vite stays on its own address. Yard does not rewrite it for HTTPS.
 
 ### Known limitations
 
@@ -356,6 +356,8 @@ It may ask for administrator authorization to:
 - Add the `yard0` NetworkManager connection.
 
 Yard serves `.test` names through loopback. It does not replace Wi-Fi DNS or forward ordinary DNS queries. Yard refuses to replace an unexpected existing `yard0` connection or an active or enabled system nginx service.
+
+A PHP site that holds its `.test` name can turn on HTTPS. Yard asks before it trusts a certificate or changes nginx. It does not change dnsmasq or Wi-Fi DNS for this. The certificate is only for that one name, not a wildcard and not an alias. The HTTP address stays. If certificate setup or the nginx change stops early, the HTTP site is left as it was. Vite dev servers are not part of this switch.
 
 Check status:
 

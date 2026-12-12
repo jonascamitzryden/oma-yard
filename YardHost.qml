@@ -46,6 +46,13 @@ Item {
   property bool logLocked: false
   property string logFor: ""
   property bool logBusy: false
+  property string httpsFor: ""
+  property bool httpsOn: false
+  property bool httpsHttp: false
+  property string httpsCert: ""
+  property bool httpsTrusted: false
+  property bool httpsTrust: false
+  property string httpsTrouble: ""
   property string requestedRuntime: ""
   property var phpini: ({ memory: "", upload: "", post: "", ini: "", version: "" })
   property bool phpReady: false
@@ -94,6 +101,7 @@ Item {
     if (busyKind === "hide") return strings.t("apps.hiding").arg(busyName)
     if (busyKind === "show") return strings.t("apps.showing").arg(busyName)
     if (busyKind === "unlink") return strings.t("apps.removing").arg(busyName)
+    if (busyKind === "https") return strings.t("apps.httpsWorking").arg(busyName)
     return strings.t("card.working").arg(busyName).arg(busyVersion)
   }
 
@@ -298,6 +306,12 @@ Item {
       case "Yard does not own that log.":
       case "that log is not there":
       case "unknown log":
+      case "That site is not on the front door.":
+      case "The certificate was not trusted. HTTP is unchanged.":
+      case "nginx did not accept the HTTPS server. HTTP is unchanged.":
+      case "Port 443 is not free.":
+      case "That certificate is not for this name.":
+      case "The certificate for this name is missing. HTTP is unchanged.":
         return true
     }
     return false
@@ -1051,6 +1065,46 @@ Item {
     jobProc.running = true
   }
 
+  function refreshHttps(name) {
+    if (previewMode) return
+    var site = cleanName(name)
+    httpsFor = ""
+    httpsOn = false
+    httpsHttp = false
+    httpsCert = ""
+    httpsTrusted = false
+    httpsTrust = false
+    httpsTrouble = ""
+    if (site === "") return
+    if (httpsProc.running) httpsProc.running = false
+    httpsProc.command = [yardProgram(), "https-status", site]
+    httpsProc.running = true
+  }
+
+  function applyHttps(raw) {
+    var text = String(raw || "")
+    var data
+    try { data = JSON.parse(text) } catch (e) { return }
+    if (!data || data.ok !== true || data.action !== "https-status") return
+    var site = cleanName(data.site)
+    if (site === "" || site !== cleanName(selectedSite)) return
+    httpsFor = site
+    httpsOn = data.https === true
+    httpsHttp = data.http === true
+    httpsCert = data.cert === "ready" ? "ready" : ""
+    httpsTrusted = data.trusted === true
+    httpsTrust = data.trust === true
+    httpsTrouble = plain(data.trouble)
+  }
+
+  function startHttps(name, mode) {
+    var site = cleanName(name)
+    if (site === "" || (mode !== "on" && mode !== "off")) return
+    if (!beginJob("https", site)) return
+    jobProc.command = [yardProgram(), mode === "on" ? "https-on" : "https-off", site, "--yes"]
+    jobProc.running = true
+  }
+
   function startAliasAdd(name, alias) {
     var site = namedSite()
     var extra = cleanName(alias)
@@ -1450,6 +1504,12 @@ Item {
       refreshCreateInfo()
       return
     }
+    if (data.action === "https-on" || data.action === "https-off") {
+      if (data.action === "https-on") notice = strings.t("apps.httpsOn")
+      else notice = strings.t("apps.httpsOff")
+      refreshHttps(site)
+      return
+    }
     if (data.action === "alias-add" || data.action === "alias-remove") {
       var aliasName = cleanName(data.alias)
       if (data.action === "alias-add") notice = strings.t("apps.aliasAdded").arg(aliasName).arg(site)
@@ -1647,6 +1707,14 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyLog(text)
+    }
+  }
+
+  Process {
+    id: httpsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyHttps(text)
     }
   }
 
