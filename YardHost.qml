@@ -35,6 +35,17 @@ Item {
   property var serviceLogs: []
   property bool serviceLogsLocked: false
   property string serviceLogsFor: ""
+  property var logs: []
+  property bool logsReady: false
+  property string selectedLog: ""
+  property string logPlace: ""
+  property string logGroup: ""
+  property var logLines: []
+  property bool logOwned: false
+  property bool logExists: false
+  property bool logLocked: false
+  property string logFor: ""
+  property bool logBusy: false
   property string requestedRuntime: ""
   property var phpini: ({ memory: "", upload: "", post: "", ini: "", version: "" })
   property bool phpReady: false
@@ -284,6 +295,9 @@ Item {
       case "that service is not running":
       case "Use a database name that starts with a letter. Letters, numbers, and underscores only.":
       case "could not delete the mail":
+      case "Yard does not own that log.":
+      case "that log is not there":
+      case "unknown log":
         return true
     }
     return false
@@ -1129,6 +1143,120 @@ Item {
     jobProc.running = true
   }
 
+  function cleanLogId(value) {
+    var text = String(value || "")
+    if (!/^(app|server|service|front|setup)\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(text)) return ""
+    if (text.indexOf("..") >= 0) return ""
+    return text
+  }
+
+  function cleanPlace(value) {
+    var text = String(value || "")
+    if (text.indexOf("..") >= 0) return ""
+    if (/^\/[A-Za-z0-9._+/-]+$/.test(text)) return text
+    if (/^[A-Za-z0-9_.: -]{1,80}$/.test(text)) return text
+    return ""
+  }
+
+  function refreshLogs() {
+    if (previewMode || logsProc.running) return
+    logsProc.command = [yardProgram(), "logs"]
+    logsProc.running = true
+  }
+
+  function refreshLog() {
+    if (previewMode) return
+    var id = cleanLogId(selectedLog)
+    logFor = id
+    if (id === "") {
+      logLines = []
+      logOwned = false
+      logExists = false
+      logLocked = false
+      logPlace = ""
+      logGroup = ""
+      return
+    }
+    if (logProc.running) return
+    logProc.command = [yardProgram(), "log", id]
+    logProc.running = true
+  }
+
+  function clearLog() {
+    var id = cleanLogId(selectedLog)
+    if (id === "" || busy || logBusy || previewMode) return
+    if (logProc.running || logClearProc.running) return
+    if (!logOwned || !logExists || id !== logFor) return
+    logBusy = true
+    trouble = ""
+    notice = ""
+    logClearProc.command = [yardProgram(), "log-clear", id]
+    logClearProc.running = true
+  }
+
+  function applyLogs(raw) {
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { return }
+    if (!data || data.ok !== true || data.action !== "logs") return
+    var out = []
+    var list = data.logs || []
+    var keep = ""
+    for (var i = 0; i < list.length && out.length < 80; i++) {
+      var item = list[i]
+      if (!item) continue
+      var id = cleanLogId(item.id)
+      var group = String(item.group || "")
+      if (id === "" || (group !== "app" && group !== "server" && group !== "service" && group !== "front" && group !== "setup")) continue
+      var title = plain(item.title)
+      if (title === "") title = id
+      out.push({
+        id: id,
+        group: group,
+        title: title.slice(0, 80),
+        place: cleanPlace(item.place),
+        owned: item.owned === true,
+        exists: item.exists === true,
+        locked: item.locked === true
+      })
+      if (id === selectedLog) keep = id
+    }
+    logs = out
+    logsReady = true
+    if (keep === "" && out.length > 0) selectedLog = out[0].id
+    else if (keep !== "") selectedLog = keep
+    refreshLog()
+  }
+
+  function applyLog(raw) {
+    logBusy = false
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { return }
+    if (!data) return
+    if (data.ok !== true) {
+      reportTrouble(String(data.error || ""), "log", String(data.detail || ""))
+      return
+    }
+    if (data.action !== "log" && data.action !== "log-clear") return
+    var id = cleanLogId(data.id)
+    if (id === "" || id !== logFor) {
+      if (!logProc.running && !logClearProc.running) refreshLog()
+      return
+    }
+    logGroup = String(data.group || "")
+    logPlace = cleanPlace(data.place)
+    logOwned = data.owned === true
+    logExists = data.exists === true
+    logLocked = data.locked === true
+    var lines = []
+    var list = data.lines || []
+    for (var i = 0; i < list.length && lines.length < 40; i++) {
+      var line = plain(list[i])
+      if (line !== "") lines.push(line)
+    }
+    logLines = lines
+    if (data.action === "log-clear") notice = strings.t("logs.cleared")
+  }
+
   function refreshServiceLogs() {
     if (previewMode) return
     var id = cleanId(selectedService)
@@ -1495,6 +1623,30 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyServiceLogs(text)
+    }
+  }
+
+  Process {
+    id: logsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyLogs(text)
+    }
+  }
+
+  Process {
+    id: logProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyLog(text)
+    }
+  }
+
+  Process {
+    id: logClearProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyLog(text)
     }
   }
 

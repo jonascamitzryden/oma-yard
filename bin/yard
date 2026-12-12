@@ -81,7 +81,7 @@ retype_error() {
   [[ "$1" =~ ^Port[[:space:]][0-9]+[[:space:]]is[[:space:]]used[[:space:]]by[[:space:]][A-Za-z0-9_.-]{1,32}\.$ ]] && return 0
   [[ "$1" =~ ^Port[[:space:]][0-9]+[[:space:]]is[[:space:]]already[[:space:]]in[[:space:]]use\.$ ]] && return 0
   case "$1" in
-    "invalid name" | "invalid path" | "that name is already in use." | "that folder is not a project." | "the list is full." | "the hidden list is full." | "unknown project" | "this project has no public/index.php." | "Use a name that starts with a letter. Letters, numbers, and dashes only." | "A folder with that name is already in ~/Projects." | "Yard is already creating an application." | "Install the Laravel CLI first." | "the database client is not installed" | "that service cannot create a database" | "that service is not running" | "Use a database name that starts with a letter. Letters, numbers, and underscores only." | "could not delete the mail") return 0 ;;
+    "invalid name" | "invalid path" | "that name is already in use." | "that folder is not a project." | "the list is full." | "the hidden list is full." | "unknown project" | "this project has no public/index.php." | "Use a name that starts with a letter. Letters, numbers, and dashes only." | "A folder with that name is already in ~/Projects." | "Yard is already creating an application." | "Install the Laravel CLI first." | "the database client is not installed" | "that service cannot create a database" | "that service is not running" | "Use a database name that starts with a letter. Letters, numbers, and underscores only." | "could not delete the mail" | "Yard does not own that log." | "that log is not there" | "unknown log") return 0 ;;
   esac
   return 1
 }
@@ -747,6 +747,7 @@ source "$yard_lib/php.sh"
 source "$yard_lib/dev.sh"
 source "$yard_lib/lang.sh"
 source "$yard_lib/services.sh"
+source "$yard_lib/logs.sh"
 source "$yard_lib/settings.sh"
 source "$yard_lib/updates.sh"
 source "$yard_lib/front.sh"
@@ -780,6 +781,9 @@ case "$command_name" in
   service-remove) cmd_service_remove "$@" ;;
   service-logs) cmd_service_logs "$@" ;;
   service-db) cmd_service_db "$@" ;;
+  logs) cmd_logs "$@" ;;
+  log) cmd_log "$@" ;;
+  log-clear) cmd_log_clear "$@" ;;
   settings) cmd_settings "$@" ;;
   updates) cmd_updates "$@" ;;
   launcher) cmd_launcher "$@" ;;

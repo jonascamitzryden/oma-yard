@@ -257,6 +257,20 @@ If a port is already taken, Yard names the process that has it and stops. It doe
 
 The credentials above are development defaults. Do not expose these services to a network or use them for production data.
 
+### Logs
+
+Logs is one page for the output Yard already keeps.
+
+| Log | Where it is | Clear |
+| --- | --- | --- |
+| PHP application | `storage/logs/laravel.log` in the project | No. The project owns that file. |
+| Development server | Yard's private `serve` directory | Yes. Yard writes this file. |
+| Service | Mailpit's user journal, or `docker logs` for an installed container | No. There is no file Yard owns. |
+| Front door | `/var/log/yard-nginx/error.log` | No. |
+| Setup | Yard's private `create/log` | Yes, when that file exists. |
+
+Each row shows where the log is and the last lines. A missing file stays on the page and says the file is not there. Clear empties only a server log or the setup log. It does not delete a project, a database, or Mailpit mail. Dumps and Xdebug are not on this page.
+
 ### Lang
 
 Lang manages runtime versions through mise:

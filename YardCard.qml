@@ -36,6 +36,7 @@ Item {
     { id: "start", group: "work" },
     { id: "apps", group: "work" },
     { id: "services", group: "work" },
+    { id: "logs", group: "work" },
     { id: "php", group: "machine" },
     { id: "settings", group: "machine" }
   ]
@@ -45,6 +46,7 @@ Item {
     var file = "ApplicationsPane.qml"
     if (owner.page === "start") file = "StartPane.qml"
     else if (owner.page === "services") file = "ServicesPane.qml"
+    else if (owner.page === "logs") file = "LogsPane.qml"
     else if (owner.page === "php") file = "RuntimesPane.qml"
     else if (owner.page === "settings") file = "SettingsPane.qml"
     var current = pagesLoader.source.toString()
@@ -63,6 +65,7 @@ Item {
     if (id === "start") return "\u{F040A}"
     if (id === "apps") return "\u{F003B}"
     if (id === "services") return "\u{F048B}"
+    if (id === "logs") return "\u{F021A}"
     if (id === "php") return "\u{F0169}"
     if (id === "settings") return "\u{F0493}"
     return ""
@@ -71,9 +74,11 @@ Item {
   function openPage(id) {
     if (!owner || !id) return
     var refresh = id === "apps" && owner.page !== "apps"
+    var logs = id === "logs"
     owner.page = id
     showPage()
     if (refresh) owner.refreshSites()
+    if (logs && owner.refreshLogs) owner.refreshLogs()
   }
 
   function pagesIn(group) {
@@ -293,7 +298,7 @@ Item {
             model: card.pages
             delegate: NavButton {
               required property var modelData
-              width: (narrowFlick.width - Style.space(4) * 4) / 5
+              width: (narrowFlick.width - Style.space(4) * (card.pages.length - 1)) / card.pages.length
               pageId: modelData.id
               label: card.pageLabel(modelData.id)
               compact: true
