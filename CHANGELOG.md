@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.0-beta.13
+
+- A Git project lists its worktrees under that project. The local name is the project, two dashes, then the branch.
+- Create, open, start, stop, and remove. Remove asks first and deletes that worktree only. The main project stays.
+- The database choice is shared, fresh, or copy, and only for database/database.sqlite. Yard does not read or change .env.
+- Git hooks do not run. A setup command stays stored until you confirm it, and then it is one program from /usr/bin or /bin.
+
 ## v0.1.0-beta.12
 
 - The commands yard status, sites, start, stop, browser, services, runtimes, and logs are the stable command line.

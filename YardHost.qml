@@ -53,6 +53,9 @@ Item {
   property bool httpsTrusted: false
   property bool httpsTrust: false
   property string httpsTrouble: ""
+  property string worktreesFor: ""
+  property bool worktreesGit: false
+  property var worktreeRows: []
   property string requestedRuntime: ""
   property var phpini: ({ memory: "", upload: "", post: "", ini: "", version: "" })
   property bool phpReady: false
@@ -102,6 +105,7 @@ Item {
     if (busyKind === "show") return strings.t("apps.showing").arg(busyName)
     if (busyKind === "unlink") return strings.t("apps.removing").arg(busyName)
     if (busyKind === "https") return strings.t("apps.httpsWorking").arg(busyName)
+    if (busyKind === "worktree") return strings.t("apps.worktreeWorking").arg(busyName)
     return strings.t("card.working").arg(busyName).arg(busyVersion)
   }
 
@@ -1097,6 +1101,111 @@ Item {
     httpsTrouble = plain(data.trouble)
   }
 
+  function refreshWorktrees(name) {
+    if (previewMode) return
+    var site = cleanName(name)
+    if (site === "") {
+      worktreesFor = ""
+      worktreesGit = false
+      worktreeRows = []
+      return
+    }
+    if (worktreesFor !== site) {
+      worktreesGit = false
+      worktreeRows = []
+    }
+    if (worktreesProc.running) worktreesProc.running = false
+    worktreesProc.command = [yardProgram(), "worktrees", site]
+    worktreesProc.running = true
+  }
+
+  function applyWorktrees(raw) {
+    var text = String(raw || "")
+    var data
+    try { data = JSON.parse(text) } catch (e) { return }
+    if (!data || data.ok !== true || data.action !== "worktrees") return
+    var site = cleanName(data.site)
+    if (site === "" || site !== cleanName(selectedSite)) return
+    var next = []
+    var list = data.worktrees || []
+    var i
+    for (i = 0; i < list.length && next.length < 40; i++) {
+      var item = list[i]
+      var path = cleanPath(item && item.path)
+      if (path === "") continue
+      var branch = plain(item && item.branch)
+      if (branch.indexOf("..") >= 0) branch = ""
+      var database = String(item && item.database || "")
+      if (database !== "shared" && database !== "fresh" && database !== "copy") database = ""
+      next.push({
+        path: path,
+        branch: branch,
+        name: cleanName(item && item.name),
+        main: item.main === true,
+        detached: item.detached === true,
+        site: cleanName(item && item.site),
+        database: database,
+        setup: plain(item && item.setup),
+        recipe: plain(item && item.recipe)
+      })
+    }
+    worktreesFor = site
+    worktreesGit = data.git === true
+    worktreeRows = next
+  }
+
+  function startWorktreeCreate(parent, branch, db, setup) {
+    var site = cleanName(parent)
+    var choice = db === "fresh" || db === "copy" ? db : "shared"
+    var command = plain(setup).replace(/^\s+|\s+$/g, "")
+    var leaf = plain(branch).replace(/^\s+|\s+$/g, "")
+    if (site === "" || leaf === "" || leaf.indexOf("..") >= 0) {
+      trouble = strings.t("apps.worktreeBranch")
+      notice = ""
+      return
+    }
+    if (!beginJob("worktree", site)) return
+    jobProc.command = command === ""
+      ? [yardProgram(), "worktree-create", site, leaf, choice]
+      : [yardProgram(), "worktree-create", site, leaf, choice, command]
+    jobProc.running = true
+  }
+
+  function startWorktreeRemove(name) {
+    var site = cleanName(name)
+    if (site === "" || !beginJob("worktree", site)) return
+    jobProc.command = [yardProgram(), "worktree-remove", site, "--yes"]
+    jobProc.running = true
+  }
+
+  function startWorktreeSetup(name) {
+    var site = cleanName(name)
+    if (site === "" || !beginJob("worktree", site)) return
+    jobProc.command = [yardProgram(), "worktree-setup", site, "--yes"]
+    jobProc.running = true
+  }
+
+  function startWorktreeOpen(name) {
+    var site = cleanName(name)
+    if (site === "" || !beginJob("open", site)) return
+    jobProc.command = [yardProgram(), "open", site, "folder"]
+    jobProc.running = true
+  }
+
+  function startWorktreeDev(name) {
+    var site = cleanName(name)
+    if (site === "" || !beginJob("dev", site)) return
+    jobProc.command = [yardProgram(), "dev-start", site]
+    jobProc.running = true
+  }
+
+  function startWorktreeStop(name) {
+    var site = cleanName(name)
+    if (site === "" || !beginJob("dev-stop", site)) return
+    jobProc.command = [yardProgram(), "dev-stop", site]
+    jobProc.running = true
+  }
+
   function startHttps(name, mode) {
     var site = cleanName(name)
     if (site === "" || (mode !== "on" && mode !== "off")) return
@@ -1504,6 +1613,15 @@ Item {
       refreshCreateInfo()
       return
     }
+    if (data.action === "worktree-create" || data.action === "worktree-remove" || data.action === "worktree-setup") {
+      if (data.action === "worktree-create") notice = strings.t("apps.worktreeCreated").arg(site)
+      else if (data.action === "worktree-remove") notice = strings.t("apps.worktreeRemoved").arg(site)
+      else if (data.ran === true) notice = strings.t("apps.worktreeRan").arg(site)
+      else notice = strings.t("apps.worktreeHeld")
+      refreshSites()
+      refreshWorktrees(selectedSite)
+      return
+    }
     if (data.action === "https-on" || data.action === "https-off") {
       if (data.action === "https-on") notice = strings.t("apps.httpsOn")
       else notice = strings.t("apps.httpsOff")
@@ -1715,6 +1833,14 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyHttps(text)
+    }
+  }
+
+  Process {
+    id: worktreesProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyWorktrees(text)
     }
   }
 

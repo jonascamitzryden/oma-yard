@@ -33,8 +33,15 @@ Item {
   property bool pickHandled: false
   property string pickPurpose: ""
   property string httpsArm: ""
+  property string worktreeDb: "shared"
+  property string worktreeArm: ""
+  property string worktreeArmName: ""
   onCurrentChanged: {
     var site = current && current.name ? String(current.name) : ""
+    worktreeArm = ""
+    worktreeArmName = ""
+    worktreeDb = "shared"
+    if (host) host.refreshWorktrees(site)
     if (host && site !== "" && site === host.httpsFor) return
     httpsArm = ""
     if (host) host.refreshHttps(site)
@@ -971,6 +978,237 @@ Item {
           elide: Text.ElideMiddle
           color: Qt.darker(Commons.Color.popups.text, 1.25)
           font.pixelSize: Style.font.caption
+        }
+
+        Column {
+          id: worktreeColumn
+          visible: root.currentVisible && root.host && root.host.worktreesGit === true
+                   && root.host.worktreesFor === (root.current ? root.current.name : "")
+          width: parent.width
+          spacing: Style.space(6)
+
+          PlainText {
+            text: root.phrases ? root.phrases.t("apps.worktreeTitle") : ""
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.worktreeNote") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.worktreeRule") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.35)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: {
+              var rows = root.host ? root.host.worktreeRows : []
+              var i
+              for (i = 0; i < rows.length; i++) {
+                if (rows[i] && rows[i].main !== true) return false
+              }
+              return true
+            }
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("apps.worktreeEmpty") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.bodySmall
+          }
+          Repeater {
+            model: root.host ? root.host.worktreeRows : []
+            delegate: Column {
+              required property var modelData
+              width: worktreeColumn.width
+              visible: modelData && modelData.main !== true
+              spacing: Style.space(4)
+
+              PlainText {
+                width: parent.width
+                elide: Text.ElideRight
+                text: modelData && modelData.name ? modelData.name : ""
+                font.pixelSize: Style.font.bodySmall
+              }
+              PlainText {
+                visible: modelData && modelData.branch !== ""
+                width: parent.width
+                elide: Text.ElideMiddle
+                text: modelData ? modelData.branch : ""
+                color: Qt.darker(Commons.Color.popups.text, 1.25)
+                font.pixelSize: Style.font.caption
+              }
+              PlainText {
+                visible: modelData && modelData.recipe !== ""
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: modelData ? modelData.recipe : ""
+                color: Qt.darker(Commons.Color.popups.text, 1.25)
+                font.pixelSize: Style.font.caption
+              }
+              PlainText {
+                visible: modelData && modelData.setup !== ""
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: modelData && root.phrases
+                      ? root.phrases.t("apps.worktreeNotRun").arg(modelData.setup)
+                      : ""
+                color: Qt.darker(Commons.Color.popups.text, 1.25)
+                font.pixelSize: Style.font.caption
+              }
+              Flow {
+                width: parent.width
+                spacing: Style.space(8)
+                visible: root.worktreeArm === "" || root.worktreeArmName !== (modelData ? modelData.name : "")
+
+                Button {
+                  text: root.phrases ? root.phrases.t("apps.worktreeOpen") : ""
+                  bordered: false
+                  fontSize: Style.font.caption
+                  enabled: root.host && !root.host.busy && modelData && modelData.site !== ""
+                  onClicked: root.host.startWorktreeOpen(modelData.site)
+                }
+                Button {
+                  text: root.phrases ? root.phrases.t("apps.worktreeStart") : ""
+                  bordered: false
+                  fontSize: Style.font.caption
+                  enabled: root.host && !root.host.busy && modelData && modelData.site !== ""
+                  onClicked: root.host.startWorktreeDev(modelData.site)
+                }
+                Button {
+                  text: root.phrases ? root.phrases.t("apps.worktreeStop") : ""
+                  bordered: false
+                  fontSize: Style.font.caption
+                  enabled: root.host && !root.host.busy && modelData && modelData.site !== ""
+                  onClicked: root.host.startWorktreeStop(modelData.site)
+                }
+                Button {
+                  text: root.phrases ? root.phrases.t("apps.worktreeRun") : ""
+                  bordered: false
+                  fontSize: Style.font.caption
+                  visible: modelData && modelData.setup !== ""
+                  enabled: root.host && !root.host.busy && modelData && modelData.name !== ""
+                  onClicked: {
+                    root.worktreeArm = "setup"
+                    root.worktreeArmName = modelData.name
+                  }
+                }
+                Button {
+                  text: root.phrases ? root.phrases.t("apps.worktreeRemove") : ""
+                  bordered: false
+                  fontSize: Style.font.caption
+                  enabled: root.host && !root.host.busy && modelData && modelData.name !== ""
+                  onClicked: {
+                    root.worktreeArm = "remove"
+                    root.worktreeArmName = modelData.name
+                  }
+                }
+              }
+              Column {
+                width: parent.width
+                spacing: Style.space(4)
+                visible: root.worktreeArm !== "" && root.worktreeArmName === (modelData ? modelData.name : "")
+
+                PlainText {
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: root.worktreeArm === "setup"
+                        ? (root.phrases ? root.phrases.t("apps.worktreeConfirmRun") : "")
+                        : (root.phrases ? root.phrases.t("apps.worktreeConfirmRemove") : "")
+                  color: Commons.Color.warning
+                  font.pixelSize: Style.font.caption
+                }
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(8)
+
+                  Button {
+                    text: root.worktreeArm === "setup"
+                          ? (root.phrases ? root.phrases.t("apps.worktreeRun") : "")
+                          : (root.phrases ? root.phrases.t("apps.worktreeRemove") : "")
+                    bordered: false
+                    selected: true
+                    fontSize: Style.font.caption
+                    enabled: root.host && !root.host.busy
+                    onClicked: {
+                      var mode = root.worktreeArm
+                      var target = root.worktreeArmName
+                      root.worktreeArm = ""
+                      root.worktreeArmName = ""
+                      if (!root.host) return
+                      if (mode === "setup") root.host.startWorktreeSetup(target)
+                      else root.host.startWorktreeRemove(target)
+                    }
+                  }
+                  Button {
+                    text: root.phrases ? root.phrases.t("apps.worktreeCancel") : ""
+                    bordered: false
+                    fontSize: Style.font.caption
+                    onClicked: {
+                      root.worktreeArm = ""
+                      root.worktreeArmName = ""
+                    }
+                  }
+                }
+              }
+            }
+          }
+          Flow {
+            width: parent.width
+            spacing: Style.space(8)
+
+            TextField {
+              id: worktreeBranch
+              width: Math.min(parent.width, Style.space(220))
+              placeholderText: root.phrases ? root.phrases.t("apps.worktreePlaceholder") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            TextField {
+              id: worktreeSetup
+              width: Math.min(parent.width, Style.space(220))
+              placeholderText: root.phrases ? root.phrases.t("apps.worktreeSetupPlaceholder") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+          }
+          Flow {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Button {
+              text: root.phrases ? root.phrases.t("apps.worktreeShared") : ""
+              bordered: false
+              selected: root.worktreeDb === "shared"
+              fontSize: Style.font.caption
+              onClicked: root.worktreeDb = "shared"
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("apps.worktreeFresh") : ""
+              bordered: false
+              selected: root.worktreeDb === "fresh"
+              fontSize: Style.font.caption
+              onClicked: root.worktreeDb = "fresh"
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("apps.worktreeCopy") : ""
+              bordered: false
+              selected: root.worktreeDb === "copy"
+              fontSize: Style.font.caption
+              onClicked: root.worktreeDb = "copy"
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("apps.worktreeCreate") : ""
+              bordered: false
+              selected: true
+              fontSize: Style.font.bodySmall
+              enabled: root.host && !root.host.busy && root.current
+              onClicked: root.host.startWorktreeCreate(root.current.name, worktreeBranch.text, root.worktreeDb, worktreeSetup.text)
+            }
+          }
         }
 
         Column {

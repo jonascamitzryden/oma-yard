@@ -379,6 +379,14 @@ Remove Yard-owned front-door configuration before removing the plugin:
 
 Uninstall keeps nginx and dnsmasq packages, logs, project files, containers, and Yard state files. It removes only Yard-owned configuration and services.
 
+## Worktrees
+
+A Git project in Yard lists its worktrees under that project. The main folder stays the project you already have. Each other worktree gets a stable local name: the project name, two dashes, and the branch, with slashes turned into dashes. A worktree of `shop` on `feature/login` is `shop--feature-login`. When that folder has `public/index.php`, it answers at `http://shop--feature-login.test`.
+
+Create asks for a branch and a database choice: shared, fresh, or copy. Those choices apply only to `database/database.sqlite` when that file is a real file in the main project. Shared points the worktree at the parent's file. Fresh creates an empty file. Copy copies that one file. Yard does not read or rewrite `.env`, and it does not dump MySQL, MariaDB, or PostgreSQL.
+
+Yard creates and removes a worktree with Git hooks turned off. A setup command is stored and shown. It does not run until you confirm it. The confirmed command is one program from `/usr/bin` or `/bin`, not a shell. Remove asks first and deletes only that worktree folder. The main project folder stays.
+
 ## Security and privacy
 
 - Plugins run with your permissions inside the long-running Omarchy shell.
