@@ -17,7 +17,10 @@ Yard is currently in the beta channel. See the [GitHub Releases](https://github.
 - Manages runtime versions through mise, with per-project pins.
 - Installs and controls local development services.
 - Optionally serves PHP projects through local `.test` domains.
-- Checks for Yard, runtime, and Mailpit updates without installing anything automatically.
+- Shows new project installs in the selected terminal by default; the terminal closes when creation finishes, and the output remains in Yard's log.
+- Checks Yard, mise-managed runtime, Laravel CLI, and Mailpit releases without installing anything automatically.
+- Can store a project name and an expiration when sharing is turned on. Sharing is off by default and does not open a tunnel.
+- Settings can list Yard's own files and remove them after a second confirmation. Project folders stay. Service data stays unless that deletion is chosen separately.
 
 Yard is a general local development workspace manager. Laravel is one supported ecosystem, not a requirement for using the plugin.
 
@@ -52,6 +55,8 @@ TypeScript, React, and Vue projects are Vite applications. TypeScript uses the `
 - Start and Stop cover PHP projects with `public/index.php`, Laravel for Go and Rust, Vite TypeScript, React, and Vue, and Go and Rust programs. Projects without a known safe run recipe stay Terminal-only.
 - A native program that never listens on a local port can run, but it has no Browser URL.
 - Projects with recognizable files but without one of Yard's supported layouts or run recipes can appear in Applications while remaining Terminal-only.
+- Sharing does not make a project, a preview, or a development service reachable. Yard does not start a tunnel or a sharing service.
+- Runtime update checks cover mise-managed PHP, Node.js, Go, and Rust. Database and search container images are not checked automatically.
 
 ## Requirements
 
@@ -106,7 +111,16 @@ The window has these sections:
 - **Services** — install and manage local services.
 - **PHP** — configure PHP settings per installed version.
 - **Lang** — install and select runtimes through mise.
-- **Settings** — project folders, `.test` domains, and update checks.
+- **Settings** — project folders, the terminal, `.test` domains, update checks, the optional project summary, sharing, and removal.
+
+### First launch
+
+1. Open Yard from the bar icon or from the app launcher as **Omarchy Yard**.
+2. Open **Settings** and check the project folders. New installs scan `~/Projects` and `~/Work`. The default folder is where new projects are created. Removing a folder from this list does not delete it.
+3. Leave the terminal on **System default** unless you want new project installs to open in Foot. New installs are shown in a terminal, and that terminal closes when creation finishes.
+4. Open **Start**, choose a template, read its requirements, and name the project. Create it. Composer, npm, Cargo, or Go may download packages as your user.
+5. Open **Applications**. The Doctor sits above the project details. Follow it when a runtime or a folder is missing. Use **Start**, then **Browser** when the project is running. **Terminal** opens in the project folder.
+6. Sharing stays off. Removal stays behind a preview and a second confirmation. Neither one runs during this walkthrough.
 
 ### Start
 
@@ -279,6 +293,7 @@ Lang manages runtime versions through mise:
 - **Use** selects a global or project-specific version.
 - **Remove** refuses versions still used by a project or global pin.
 - PHP settings are stored per mise PHP version.
+- Xdebug status is shown for each installed mise PHP version. Enable asks for confirmation and only changes that version. Yard-owned Xdebug settings can be disabled again; running PHP servers need a restart for changes to take effect. If Xdebug is not installed for a version, install it for that version first.
 
 Supported runtime catalog: PHP, Node.js, Go, Rust, Python, Ruby, Java, Elixir, Bun, Deno, Zig, .NET, Clojure, Scala, Vue CLI, and React CLI. Vue CLI and React CLI are installed with mise like the other languages. System-installed versions are shown when mise does not manage them.
 
@@ -296,12 +311,16 @@ The PHP page edits the loaded ini settings for each installed mise PHP version:
 
 It can also open the loaded ini file. Invalid sizes are rejected.
 
+Xdebug status is checked separately for each mise PHP version. Yard only writes an Xdebug setting after you confirm the version, and it can remove only a setting Yard owns. If PHP cannot load Yard's Xdebug setting, disable it from Lang or run `yard xdebug disable <version>` in a terminal to remove Yard's setting. Xdebug installation itself is manual; Yard does not install extensions.
+
 ### Settings
 
 Settings manages:
 
 - Project folders Yard scans.
 - The default folder for new projects.
+- The terminal used for long-running tasks, following Omarchy's system default unless Foot is selected.
+- Whether new project installs appear in a terminal or run quietly in the background.
 - Optional local `.test` domains.
 - Update-check preferences.
 
@@ -325,6 +344,7 @@ Settings can check:
 
 - Yard releases.
 - mise-managed PHP, Node.js, Go, and Rust releases.
+- Laravel CLI releases.
 - Mailpit releases.
 
 Checks are manual by default. Optional automatic checks run at most once per day when Yard opens. Checks use bounded HTTPS requests and cached results. They never install or update anything automatically.
@@ -391,6 +411,18 @@ Yard creates and removes a worktree with Git hooks turned off. A setup command i
 
 PHP servers Yard starts capture `dump()`. Each value is stored with the request that produced it, in Yard's state directory on this computer. Nothing is uploaded. Yard keeps the latest 40 dumps for each project. Delete asks first and removes that dump from this computer. One project does not show another project's dumps. A server that is already running picks this up the next time Yard starts it. `dump()` from a program Yard did not start is not captured. Reading dumps is not a stable command.
 
+## Sharing
+
+Sharing is off until Settings turns it on. A share stores the project name and an expiration of 15 minutes, 1 hour, or 4 hours. Yard shows that name and time before it stores them, and the create action asks for a second confirmation.
+
+Yard does not start a tunnel. The share is not reachable from another computer. Project files, `.env` values, keys, and credentials are not part of the share. Revoke removes the name from Yard's list immediately. An expired share disappears from the list and can still be revoked.
+
+## Migration from an earlier beta
+
+Opening this beta does not rewrite project folders, service data, or runtime pins. A preferences file from an earlier beta loads with the project summary off and sharing off. A later save keeps both off until you choose them in Settings.
+
+`.test` domains, Mailpit, and database services stay as they were. Front-door repair remains **Settings → Local .test domains** and does not remove Yard.
+
 ## Security and privacy
 
 - Plugins run with your permissions inside the long-running Omarchy shell.
@@ -402,6 +434,9 @@ PHP servers Yard starts capture `dump()`. Each value is stored with the request 
 - Administrator actions run in a visible terminal or through the system authorization prompt.
 - Container credentials are for local development only.
 - Removing a service can delete its data. The confirmation calls this out.
+- Sharing stores a project name and an expiration on this computer. It does not send project files.
+- The optional project summary is off until a provider is chosen. Its preview leaves out `.env` files, keys, and credentials.
+- Removing Yard asks for a preview and a second confirmation. Projects stay. Service data stays unless that box is checked.
 
 Security reports should not be filed as public issues. See [SECURITY.md](SECURITY.md) for the private reporting process.
 
@@ -485,7 +520,7 @@ Update checks need network access to GitHub. Offline checks report an unavailabl
 
 ## Commands
 
-These commands are the stable command line. A terminal prints short sentences. `--json` prints one JSON object. `--text` forces the sentences when the output is a pipe. Exit 0 means success, 1 means the command failed, and 2 means a usage error. Yard does not run an arbitrary shell command. The window uses `--json`. Other `yard` commands belong to the window and are not a stable script interface.
+These commands are the stable command line. A terminal prints short sentences. `--json` prints one JSON object. `--text` forces the sentences when the output is a pipe. Exit 0 means success, 1 means the command failed, and 2 means a usage error. Yard does not run an arbitrary shell command. The window uses `--json`. Other `yard` commands belong to the window and are not a stable script interface. Sharing and removal are Settings actions, not part of the stable list above.
 
 ```bash
 yard help
@@ -531,30 +566,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor workflow and public r
 
 ## Removal
 
-Remove Yard-owned services and front-door configuration before removing the plugin:
+Settings → **Remove Yard** lists the preferences file, the state folder, and the Yard-owned files in that folder. It says that project folders are kept, and whether service data is present. The plugin directory is not in that list. Front-door repair stays under **Local .test domains** and does not remove Yard.
 
-1. Remove services you installed if you no longer need their data.
-2. If you installed `.test` domains, run:
+Removal waits for a second confirmation. That confirmation removes the preferences file, the listed Yard-owned files, and a Mailpit or front-door unit only when Yard wrote that unit. Other units stay. Project folders stay. Service data stays unless you check the separate choice to delete it. Yard cannot undo that deletion.
 
-   ```bash
-   ~/.config/omarchy/plugins/camitzryden.yard/bin/yard front uninstall
-   ```
-
-3. Remove the plugin:
-
-   ```bash
-   omarchy plugin remove camitzryden.yard
-   ```
-
-Yard's settings and state are kept so a later reinstall can reuse them. To delete them as well:
+After Yard's files are gone, remove the program with Omarchy:
 
 ```bash
-rm -rf ~/.config/omarchy/yard.json ~/.local/state/yard
+omarchy plugin remove camitzryden.yard
 ```
 
-Adjust those paths if you set `XDG_CONFIG_HOME` or `XDG_STATE_HOME`.
-
-`front uninstall` keeps nginx and dnsmasq packages, logs, project files, and containers. Removing a database or Mailpit keeps its data unless you choose to delete it.
+`front uninstall` is the separate front-door action. It keeps nginx and dnsmasq packages, logs, project files, and containers. Removing a database or Mailpit from Services keeps its data unless you choose to delete it.
 
 ## License
 

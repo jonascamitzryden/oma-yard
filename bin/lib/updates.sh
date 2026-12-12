@@ -9,7 +9,7 @@ updates_cache_file() {
 
 
 updates_empty() {
-  jq -cn '{version:1, checkedAt:0, checkedAtText:"", yard:{status:"unchecked"}, runtimes:[], mailpit:{status:"unchecked"}, containers:{status:"manual"}}'
+  jq -cn '{version:1, checkedAt:0, checkedAtText:"", yard:{status:"unchecked"}, runtimes:[], laravelCli:{status:"unchecked"}, mailpit:{status:"unchecked"}, containers:{status:"manual"}}'
 }
 
 
@@ -26,7 +26,7 @@ updates_read_cache() {
     updates_empty
     return 0
   fi
-  jq -c '{version:1, checkedAt:(.checkedAt // 0), checkedAtText:(.checkedAtText // ""), yard:(.yard // {status:"unchecked"}), runtimes:(.runtimes // []), mailpit:(.mailpit // {status:"unchecked"}), containers:(.containers // {status:"manual"})}' "$file"
+  jq -c '{version:1, checkedAt:(.checkedAt // 0), checkedAtText:(.checkedAtText // ""), yard:(.yard // {status:"unchecked"}), runtimes:(.runtimes // []), laravelCli:(.laravelCli // {status:"unchecked"}), mailpit:(.mailpit // {status:"unchecked"}), containers:(.containers // {status:"manual"})}' "$file"
 }
 
 
@@ -77,7 +77,7 @@ check_yard_release() {
     jq -cn --arg current "$current" '{status:"unavailable", current:$current, latest:""}'
     return 0
   }
-  if ! release_fetch "https://api.github.com/repos/jonascamitzryden/omarchy-yard/releases" "$file" 500000 8; then
+  if ! release_fetch "https://api.github.com/repos/jonascamitzryden/oma-yard/releases" "$file" 500000 8; then
     rm -f -- "$file"
     jq -cn --arg current "$current" '{status:"unavailable", current:$current, latest:""}'
     return 0
@@ -201,10 +201,45 @@ check_mailpit_release() {
 }
 
 
+check_laravel_cli_release() {
+  local bin output current file tag latest
+  bin=$(laravel_cli_bin || true)
+  if [[ -z "$bin" ]]; then
+    jq -cn '{status:"not-installed",current:"",latest:""}'
+    return 0
+  fi
+  output=$(timeout 10 "$bin" --version 2>/dev/null | head -n 1 || true)
+  current=$(sed -nE 's/.*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' <<<"$output" | head -n 1)
+  if ! version_ok "$current"; then
+    jq -cn '{status:"unavailable",current:"",latest:""}'
+    return 0
+  fi
+  file=$(mktemp) || {
+    jq -cn --arg current "$current" '{status:"unavailable",current:$current,latest:""}'
+    return 0
+  }
+  if ! release_fetch "https://api.github.com/repos/laravel/cli-releases/releases/latest" "$file" 500000 8; then
+    rm -f -- "$file"
+    jq -cn --arg current "$current" '{status:"unavailable",current:$current,latest:""}'
+    return 0
+  fi
+  tag=$(jq -r '.tag_name // empty' "$file" 2>/dev/null || true)
+  rm -f -- "$file"
+  latest=${tag#v}
+  if ! version_ok "$latest"; then
+    jq -cn --arg current "$current" '{status:"unavailable",current:$current,latest:""}'
+  elif version_is_newer "$current" "$latest"; then
+    jq -cn --arg current "$current" --arg latest "$latest" '{status:"available",current:$current,latest:$latest}'
+  else
+    jq -cn --arg current "$current" --arg latest "$latest" '{status:"up-to-date",current:$current,latest:$latest}'
+  fi
+}
+
+
 cmd_updates() {
   [[ $# -ge 1 ]] || die "usage: yard updates <status|check [--force]>"
-  local action="$1" force=false prefs automatic yard_enabled runtimes_enabled mailpit_enabled
-  local cache checked_at now checked_at_text yard_result runtimes_result mailpit_result data
+  local action="$1" force=false prefs automatic yard_enabled runtimes_enabled mailpit_enabled laravel_cli_enabled
+  local cache checked_at now checked_at_text yard_result runtimes_result mailpit_result laravel_cli_result data
   shift
   case "$action" in
     status)
@@ -223,6 +258,7 @@ cmd_updates() {
       yard_enabled=$(jq -r '.updates.yard == true' <<<"$prefs")
       runtimes_enabled=$(jq -r '.updates.runtimes == true' <<<"$prefs")
       mailpit_enabled=$(jq -r '.updates.mailpit == true' <<<"$prefs")
+      laravel_cli_enabled=$(jq -r '.updates.laravelCli == true' <<<"$prefs")
       cache=$(updates_read_cache) || cache=$(updates_empty)
       checked_at=$(jq -r '.checkedAt // 0' <<<"$cache")
       now=$(date -u +%s)
@@ -252,13 +288,19 @@ cmd_updates() {
       else
         mailpit_result='{"status":"disabled","current":"","latest":""}'
       fi
+      if [[ "$laravel_cli_enabled" == true ]]; then
+        laravel_cli_result=$(check_laravel_cli_release)
+      else
+        laravel_cli_result='{"status":"disabled","current":"","latest":""}'
+      fi
       data=$(jq -cn \
         --argjson checkedAt "$now" \
         --arg checkedAtText "$checked_at_text" \
         --argjson yard "$yard_result" \
         --argjson runtimes "$runtimes_result" \
         --argjson mailpit "$mailpit_result" \
-        '{version:1,checkedAt:$checkedAt,checkedAtText:$checkedAtText,yard:$yard,runtimes:$runtimes,mailpit:$mailpit,containers:{status:"manual"}}')
+        --argjson laravelCli "$laravel_cli_result" \
+        '{version:1,checkedAt:$checkedAt,checkedAtText:$checkedAtText,yard:$yard,runtimes:$runtimes,laravelCli:$laravelCli,mailpit:$mailpit,containers:{status:"manual"}}')
       updates_write_cache "$data" || die "could not save update check results"
       jq -cn --argjson result "$data" '{ok:true, action:"updates-check", cached:false, result:$result}'
       ;;

@@ -12,7 +12,7 @@ Item {
 
   readonly property bool stacked: width > 0 && width < 640
   readonly property var phrases: host && host.phrases ? host.phrases : null
-  readonly property var groupOrder: ["app", "server", "service", "front", "setup"]
+  readonly property var groupOrder: ["app", "server", "dev", "service", "front", "setup"]
   readonly property var current: {
     var selected = host ? host.selectedLog : ""
     var list = host ? host.logs : []

@@ -366,7 +366,7 @@ Column {
   }
 
   PlainText {
-    visible: root.installed.length === 0 && !root.compact && root.showVersions
+    visible: !root.compact && root.showVersions && (!root.installed || root.installed.length === 0)
     width: parent.width
     wrapMode: Text.WordWrap
     text: strings ? strings.t("card.noMiseVersions") : ""

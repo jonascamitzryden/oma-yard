@@ -1,7 +1,7 @@
 # Sourced by bin/yard. Read-only log catalog, one log, and clear for files Yard owns.
 
 log_id_ok() {
-  [[ "$1" =~ ^(app|server|service|front|setup)/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ && "$1" != *..* ]]
+  [[ "$1" =~ ^(app|server|dev|service|front|setup)/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ && "$1" != *..* ]]
 }
 
 
@@ -127,7 +127,7 @@ log_serve_dir() {
 
 # Prints: kind, name, place, owned(yes|no), exists(yes|no), locked(yes|no).
 log_describe() {
-  local id="$1" kind name dir path place owned="no" exists="no" locked="no" state serve
+  local id="$1" kind name dir path candidate place owned="no" exists="no" locked="no" state serve dev_name dev_suffix
   mapfile -t _log_parts < <(log_split "$id")
   [[ ${#_log_parts[@]} -eq 2 ]] || return 1
   kind="${_log_parts[0]}"
@@ -167,6 +167,19 @@ log_describe() {
         exists=yes
         locked=yes
       fi
+      ;;
+    dev)
+      [[ "$name" =~ ^(.+)--(rust|go|ts|rustnative|gonative)$ ]] || return 1
+      dev_name=${BASH_REMATCH[1]}
+      dev_suffix=${BASH_REMATCH[2]}
+      log_server_stem_ok "$dev_name" || return 1
+      serve=$(log_serve_dir) || return 1
+      path="$serve/$dev_name.$dev_suffix.log"
+      log_owned_file "$path" "$serve" || return 1
+      [[ -n "$path" ]] || return 1
+      place=$path
+      owned=yes
+      exists=yes
       ;;
     service)
       service_known "$name" || return 1
@@ -224,7 +237,7 @@ log_describe() {
 
 
 log_row_json() {
-  local id="$1" kind name place owned exists locked title
+  local id="$1" kind name place owned exists locked title dev_suffix dev_name
   mapfile -t _log_desc < <(log_describe "$id")
   [[ ${#_log_desc[@]} -eq 6 ]] || return 1
   kind="${_log_desc[0]}"
@@ -239,6 +252,10 @@ log_row_json() {
     title=nginx
   elif [[ "$kind" == setup ]]; then
     title=Setup
+  elif [[ "$kind" == dev ]]; then
+    dev_suffix=${name##*--}
+    dev_name=${name%--$dev_suffix}
+    title="$dev_name · Development ($dev_suffix)"
   else
     title=$name
   fi
@@ -252,7 +269,7 @@ log_row_json() {
 
 cmd_logs() {
   [[ $# -eq 0 ]] || die "usage: yard logs"
-  local state serve name dir linked missing hidden file stem id row
+  local state serve name dir linked missing hidden file stem id row dev_suffix
   local -a rows=()
   local -A seen=()
   while IFS=$'\t' read -r name dir linked missing hidden; do
@@ -273,6 +290,21 @@ cmd_logs() {
     while IFS= read -r file; do
       [[ -f "$file" && ! -L "$file" ]] || continue
       stem=$(basename "$file")
+      case "$stem" in
+        *.rust.log|*.go.log|*.ts.log|*.rustnative.log|*.gonative.log)
+          stem=${stem%.log}
+          dev_suffix=${stem##*.}
+          name=${stem%.*}
+          log_server_stem_ok "$name" || continue
+          id="dev/$name--$dev_suffix"
+          [[ -n "${seen[$id]+x}" ]] && continue
+          row=$(log_row_json "$id" || true)
+          [[ -n "$row" ]] || continue
+          rows+=("$row")
+          seen[$id]=1
+          continue
+          ;;
+      esac
       stem=${stem%.log}
       log_server_stem_ok "$stem" || continue
       id="server/$stem"

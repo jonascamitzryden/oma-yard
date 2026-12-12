@@ -14,6 +14,8 @@ Item {
   property bool addOpen: false
   property bool versionOpen: false
   property string addLang: "elixir"
+  property string xdebugConfirmVersion: ""
+  onLangIdChanged: xdebugConfirmVersion = ""
 
   readonly property bool stacked: width > 0 && width < 640
   readonly property var phrases: host && host.phrases ? host.phrases : null
@@ -42,6 +44,15 @@ Item {
       if (current.tools[i].id === id) return current.tools[i]
     }
     return null
+  }
+
+  function xdebugMismatchText(version) {
+    if (!current) return ""
+    var projectPhp = siteTool("php")
+    if (!projectPhp || !projectPhp.version || projectPhp.version === version) return ""
+    return phrases
+        ? phrases.t("php.xdebugProjectMismatch").arg(current.name).arg(projectPhp.version).arg(version)
+        : "The selected project uses PHP " + projectPhp.version + ". This affects PHP " + version + " only."
   }
 
   function matchesQuery(lang) {
@@ -517,6 +528,125 @@ Item {
           }
         }
 
+        PlainText {
+          visible: root.langId === "php" && root.host && root.host.xdebugVersions.length > 0
+          width: parent.width
+          text: root.phrases ? root.phrases.t("php.xdebugTitle") : ""
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+        }
+        Repeater {
+          model: root.langId === "php" && root.host ? root.host.xdebugVersions : []
+          delegate: Column {
+            required property var modelData
+            width: parent.width
+            spacing: Style.space(4)
+
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+
+              PlainText {
+                width: Math.max(Style.space(150), parent.width - xdebugAction.implicitWidth - parent.spacing)
+                text: root.phrases
+                    ? root.phrases.t("php.xdebugVersion").arg(modelData.version).arg(root.phrases.t("php.xdebug." + modelData.status))
+                    : modelData.version + " · " + modelData.status
+                font.pixelSize: Style.font.bodySmall
+                verticalAlignment: Text.AlignVCenter
+              }
+
+              Button {
+                id: xdebugAction
+                visible: modelData.status === "enabled" || modelData.status === "broken"
+                    || (modelData.status === "disabled" && root.xdebugConfirmVersion !== modelData.version)
+                text: modelData.status === "enabled" || modelData.status === "broken"
+                    ? (root.phrases ? root.phrases.t("php.xdebugDisable") : "Disable")
+                    : (root.phrases ? root.phrases.t("php.xdebugEnable") : "Enable")
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy && !root.host.xdebugBusy
+                onClicked: {
+                  if (modelData.status === "enabled" || modelData.status === "broken") root.host.setXdebug(modelData.version, false)
+                  else root.xdebugConfirmVersion = modelData.version
+                }
+              }
+            }
+
+            PlainText {
+              visible: root.xdebugMismatchText(modelData.version) !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.xdebugMismatchText(modelData.version)
+              color: Qt.darker(Commons.Color.popups.text, 1.35)
+              font.pixelSize: Style.font.caption
+            }
+
+            PlainText {
+              visible: modelData.status === "broken"
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("php.xdebugBroken") : "PHP could not load Xdebug. Disable it to recover."
+              color: Commons.Color.warning
+              font.pixelSize: Style.font.caption
+            }
+
+            Row {
+              visible: root.xdebugConfirmVersion === modelData.version && modelData.status === "disabled"
+              width: parent.width
+              spacing: Style.space(6)
+
+              PlainText {
+                width: Math.max(Style.space(120), parent.width - xdebugConfirm.implicitWidth - xdebugCancel.implicitWidth - 2 * parent.spacing)
+                wrapMode: Text.WordWrap
+                text: root.phrases ? root.phrases.t("php.xdebugConfirm").arg(modelData.version) : "Enable Xdebug for this PHP version?"
+                font.pixelSize: Style.font.caption
+              }
+              Button {
+                id: xdebugConfirm
+                text: root.phrases ? root.phrases.t("php.xdebugConfirmButton") : "Confirm"
+                bordered: false
+                selected: true
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy && !root.host.xdebugBusy
+                onClicked: {
+                  root.xdebugConfirmVersion = ""
+                  root.host.setXdebug(modelData.version, true)
+                }
+              }
+              Button {
+                id: xdebugCancel
+                text: root.phrases ? root.phrases.t("php.xdebugCancel") : "Cancel"
+                bordered: false
+                fontSize: Style.font.caption
+                onClicked: root.xdebugConfirmVersion = ""
+              }
+            }
+          }
+        }
+        PlainText {
+          visible: root.langId === "php" && root.host && root.host.xdebugVersions.length === 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("php.xdebugNone") : "No mise managed PHP versions are installed."
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+          font.pixelSize: Style.font.caption
+        }
+        PlainText {
+          visible: root.langId === "php" && root.host && root.host.xdebugVersions.some(function(item) { return item.status === "unavailable" })
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.phrases ? root.phrases.t("php.xdebugUnavailable") : "Xdebug is not installed for one or more PHP versions."
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
+          font.pixelSize: Style.font.caption
+        }
+        PlainText {
+          visible: root.langId === "php" && root.host && root.host.xdebugError !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.host ? root.host.xdebugError : ""
+          color: Commons.Color.warning
+          font.pixelSize: Style.font.caption
+        }
         PlainText {
           visible: root.langId === "php" && root.host && root.host.phpReady
           width: parent.width

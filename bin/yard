@@ -170,22 +170,35 @@ pick_version() {
 }
 
 system_version() {
-  local bin_name="$1" root bin out
+  local bin_name="$1" root bin out token=""
   token_ok "$bin_name" || return 0
+  if [[ "${SYSTEM_VERSION_INIT:-0}" != 1 ]]; then
+    declare -gA SYSTEM_VERSION_CACHE=()
+    declare -gA SYSTEM_VERSION_READY=()
+    SYSTEM_VERSION_INIT=1
+  fi
+  if [[ "${SYSTEM_VERSION_READY[$bin_name]:-}" == 1 ]]; then
+    printf '%s' "${SYSTEM_VERSION_CACHE[$bin_name]}"
+    return 0
+  fi
   root=$(bin_root)
   bin="$root/$bin_name"
-  [[ -x "$bin" ]] || return 0
-  case "$bin_name" in
-    php) out=$("$bin" -r 'echo PHP_VERSION;' 2>/dev/null || true) ;;
-    node) out=$("$bin" -p 'process.versions.node' 2>/dev/null || true) ;;
-    go) out=$("$bin" env GOVERSION 2>/dev/null || true) ;;
-    rustc) out=$("$bin" --version 2>/dev/null || true) ;;
-    java) out=$("$bin" -version 2>&1 || true) ;;
-    python3|ruby|elixir|bun|deno|zig|dotnet|clojure|scala)
-      out=$("$bin" --version 2>&1 || true) ;;
-    *) return 0 ;;
-  esac
-  pick_version "$out"
+  if [[ -x "$bin" ]]; then
+    case "$bin_name" in
+      php) out=$("$bin" -r 'echo PHP_VERSION;' 2>/dev/null || true) ;;
+      node) out=$("$bin" -p 'process.versions.node' 2>/dev/null || true) ;;
+      go) out=$("$bin" env GOVERSION 2>/dev/null || true) ;;
+      rustc) out=$("$bin" --version 2>/dev/null || true) ;;
+      java) out=$("$bin" -version 2>&1 || true) ;;
+      python3|ruby|elixir|bun|deno|zig|dotnet|clojure|scala)
+        out=$("$bin" --version 2>&1 || true) ;;
+      *) out="" ;;
+    esac
+    token=$(pick_version "$out" || true)
+  fi
+  SYSTEM_VERSION_CACHE[$bin_name]=$token
+  SYSTEM_VERSION_READY[$bin_name]=1
+  printf '%s' "$token"
 }
 
 node_present() {
@@ -323,15 +336,24 @@ hook_bin() {
 
 state_path() {
   local dir
+  if [[ "${STATE_PATH_READY:-0}" == 1 ]]; then
+    [[ -n "${STATE_PATH_VALUE:-}" ]] || return 1
+    printf '%s\n' "$STATE_PATH_VALUE"
+    return 0
+  fi
+  STATE_PATH_READY=1
+  STATE_PATH_VALUE=""
   if [[ -n "${YARD_STATE:-}" ]]; then
     path_ok "$YARD_STATE" || return 1
-    printf '%s\n' "$YARD_STATE"
+    STATE_PATH_VALUE=$YARD_STATE
+    printf '%s\n' "$STATE_PATH_VALUE"
     return 0
   fi
   [[ -n "${HOME:-}" ]] || return 1
   dir=${XDG_STATE_HOME:-$HOME/.local/state}/yard
   path_ok "$dir" || return 1
-  printf '%s\n' "$dir"
+  STATE_PATH_VALUE=$dir
+  printf '%s\n' "$STATE_PATH_VALUE"
 }
 
 ensure_state() {
@@ -384,8 +406,29 @@ terminal_bin() {
     hook_bin "$YARD_TERMINAL"
     return
   fi
-  [[ -x /usr/bin/xdg-terminal-exec ]] || return 1
-  printf '%s\n' /usr/bin/xdg-terminal-exec
+  local settings choice
+  settings=$(settings_load) || return 1
+  choice=$(jq -r '.terminal // "system"' <<<"$settings")
+  case "$choice" in
+    system) [[ -x /usr/bin/xdg-terminal-exec ]] && printf '%s\n' /usr/bin/xdg-terminal-exec ;;
+    foot) [[ -x /usr/bin/foot ]] && printf '%s\n' /usr/bin/foot ;;
+    *) return 1 ;;
+  esac
+}
+
+terminal_id_ok() {
+  [[ "$1" == system || "$1" == foot ]]
+}
+
+cmd_terminal_options() {
+  local selected settings foot_available=false system_available=false
+  settings=$(settings_load) || die "Yard settings are invalid; no changes were made"
+  selected=$(jq -r '.terminal // "system"' <<<"$settings")
+  [[ -x /usr/bin/xdg-terminal-exec ]] && system_available=true
+  [[ -x /usr/bin/foot ]] && foot_available=true
+  jq -cn --arg selected "$selected" --argjson systemAvailable "$system_available" --argjson footAvailable "$foot_available" \
+    '{ok:true, action:"terminal-options", selected:$selected,
+      options:[{id:"system",available:$systemAvailable},{id:"foot",available:$footAvailable}]}'
 }
 
 # Foot exits 1 when its window is closed. Wait for the process to stay up,
@@ -394,7 +437,11 @@ launch_terminal() {
   local bin="$1" dir="$2" marker pid i
   local -a terminal_args=()
   shift 2
-  terminal_args=("--dir=$dir")
+  if [[ "$bin" == /usr/bin/foot ]]; then
+    terminal_args=("--working-directory=$dir")
+  else
+    terminal_args=("--dir=$dir")
+  fi
   if (($#)); then
     terminal_args+=(--hold -- "$@")
   fi
@@ -418,6 +465,37 @@ launch_terminal() {
     kill -0 "$pid" 2>/dev/null || return 1
     sleep 0.05
   done
+}
+
+# Launch a one-shot command and let the terminal close when it finishes.
+launch_terminal_closing() {
+  local bin="$1" dir="$2" marker pid i
+  local -a terminal_args=()
+  shift 2
+  if [[ "$bin" == /usr/bin/foot ]]; then
+    terminal_args=("--working-directory=$dir")
+  else
+    terminal_args=("--dir=$dir")
+  fi
+  if (($#)); then
+    terminal_args+=(-- "$@")
+  fi
+  marker=$(mktemp) || return 1
+  setsid --fork -- bash -c 'printf "%s\n" "$$" >"$1" || exit 1; shift; exec "$@"' \
+    bash "$marker" "$bin" "${terminal_args[@]}" </dev/null >/dev/null 2>&1 || {
+    rm -f "$marker"
+    return 1
+  }
+  pid=""
+  for ((i = 0; i < 25; i++)); do
+    if [[ -s "$marker" ]]; then
+      IFS= read -r pid <"$marker" || pid=""
+      break
+    fi
+    sleep 0.05
+  done
+  rm -f "$marker"
+  [[ "$pid" =~ ^[0-9]+$ ]]
 }
 
 open_http() {
@@ -562,10 +640,7 @@ release_fetch() {
       https://api.github.com/repos/laravel/cli-releases/releases/latest|https://api.github.com/repos/axllent/mailpit/releases/latest)
         base="release.json"
         ;;
-      https://api.github.com/repos/jonascamitzryden/omarchy-yard/releases)
-        base="yard-releases.json"
-        ;;
-      https://api.github.com/repos/jonascamitzryden/omarchy-yard/releases)
+      https://api.github.com/repos/jonascamitzryden/oma-yard/releases)
         base="yard-releases.json"
         ;;
       https://github.com/laravel/cli-releases/releases/download/*|https://github.com/axllent/mailpit/releases/download/*)
@@ -749,6 +824,7 @@ source "$yard_lib/lang.sh"
 source "$yard_lib/services.sh"
 source "$yard_lib/logs.sh"
 source "$yard_lib/settings.sh"
+source "$yard_lib/ai.sh"
 source "$yard_lib/updates.sh"
 source "$yard_lib/front.sh"
 source "$yard_lib/https.sh"
@@ -756,6 +832,8 @@ source "$yard_lib/create.sh"
 source "$yard_lib/pick.sh"
 source "$yard_lib/worktrees.sh"
 source "$yard_lib/dumps.sh"
+source "$yard_lib/share.sh"
+source "$yard_lib/footprint.sh"
 source "$yard_lib/cli.sh"
 
 command_name=${1:-}
@@ -772,6 +850,7 @@ case "$command_name" in
   unuse) cmd_unuse "$@" ;;
   releases) cmd_releases "$@" ;;
   open) cmd_open "$@" ;;
+  terminal-options) [[ $# -eq 0 ]] || die "usage: yard terminal-options"; cmd_terminal_options ;;
   dev-stop) cmd_dev_stop "$@" ;;
   dev-start) cmd_dev_start "$@" ;;
   setup-check) cmd_setup_check "$@" ;;
@@ -780,6 +859,7 @@ case "$command_name" in
   front-terminal) cmd_front_terminal "$@" ;;
   star) cmd_star "$@" ;;
   phpini) cmd_phpini "$@" ;;
+  xdebug) cmd_xdebug "$@" ;;
   service) cmd_service "$@" ;;
   service-install) cmd_service_install "$@" ;;
   service-remove) cmd_service_remove "$@" ;;
@@ -788,6 +868,10 @@ case "$command_name" in
   log) cmd_log "$@" ;;
   log-clear) cmd_log_clear "$@" ;;
   settings) cmd_settings "$@" ;;
+  ai) cmd_ai "$@" ;;
+  share) cmd_share "$@" ;;
+  footprint) cmd_footprint "$@" ;;
+  remove-yard) cmd_remove_yard "$@" ;;
   updates) cmd_updates "$@" ;;
   launcher) cmd_launcher "$@" ;;
   window) cmd_window "$@" ;;

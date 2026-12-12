@@ -14,8 +14,13 @@ Item {
   property var preferences: ({
     projectRoots: [],
     defaultProjectRoot: "",
-    updates: { automatic: false, yard: true, runtimes: true, mailpit: true }
+    terminal: "system",
+    showCreateTerminal: true,
+    updates: { automatic: false, yard: true, runtimes: true, mailpit: true, laravelCli: true },
+    ai: { enabled: false, provider: "" },
+    share: { enabled: false }
   })
+  property var terminalOptions: []
   property var frontStatus: null
   property bool preferencesBusy: false
   property bool frontBusy: false
@@ -25,6 +30,24 @@ Item {
   property string updatesError: ""
   property string addPath: ""
   property var updateResult: null
+  property var shareNames: []
+  property var shares: []
+  property string shareProject: ""
+  property int shareMinutes: 15
+  property bool shareReview: false
+  property string shareRevokeId: ""
+  property string shareNotice: ""
+  property bool shareBusy: false
+  property bool shareKeepNotice: false
+  property string shareAction: ""
+  property var footprint: null
+  property string footprintNotice: ""
+  property bool footprintBusy: false
+  property bool footprintKeepNotice: false
+  property string footprintAction: ""
+  property bool removeReview: false
+  property bool removeData: false
+  property bool removeBusy: false
 
   readonly property var phrases: host && host.phrases ? host.phrases : null
 
@@ -39,8 +62,12 @@ Item {
 
   function anySectionShown() {
     return sectionShown("settings.updatesTitle")
+        || sectionShown("settings.terminalTitle")
         || sectionShown("settings.projectsTitle")
         || sectionShown("settings.frontTitle")
+        || sectionShown("settings.optionalTitle")
+        || sectionShown("settings.shareTitle")
+        || sectionShown("settings.removeTitle")
   }
   readonly property bool frontInstalled: frontStatus
       && (frontStatus.nginxConfig || frontStatus.nginx || frontStatus.dnsmasq || frontStatus.route || frontStatus.helper)
@@ -52,6 +79,10 @@ Item {
   }
 
   function refresh() {
+    if (host && host.previewMode) {
+      applyPreview()
+      return
+    }
     if (!preferencesBusy) {
       preferencesBusy = true
       settingsProc.command = [yard(), "settings", "get"]
@@ -62,6 +93,41 @@ Item {
       frontStatusProc.command = [yard(), "front", "status"]
       frontStatusProc.running = true
     }
+    refreshTerminals()
+    refreshShareList(false)
+    loadFootprint()
+  }
+
+  function refreshTerminals() {
+    if (!host || terminalOptionsProc.running) return
+    terminalOptionsProc.command = [yard(), "terminal-options"]
+    terminalOptionsProc.running = true
+  }
+
+  function applyTerminalOptions(raw) {
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { data = null }
+    terminalOptions = data && data.ok === true && Array.isArray(data.options) ? data.options : []
+    if (data && data.ok === true && data.selected) {
+      var next = {}
+      for (var key in preferences) next[key] = preferences[key]
+      next.terminal = String(data.selected)
+      preferences = next
+    }
+  }
+
+  function terminalLabel(id) {
+    var key = "settings.terminal." + String(id || "")
+    var label = phrases ? phrases.t(key) : ""
+    return label && label !== key ? label : String(id || "")
+  }
+
+  function selectedTerminalAvailable() {
+    for (var i = 0; i < terminalOptions.length; i++) {
+      if (terminalOptions[i].id === preferences.terminal)
+        return terminalOptions[i].available === true
+    }
+    return false
   }
 
   function refreshUpdates() {
@@ -127,8 +193,13 @@ Item {
     preferences = {
       projectRoots: data.settings.projectRoots,
       defaultProjectRoot: String(data.settings.defaultProjectRoot || ""),
-      updates: data.settings.updates || { automatic: false, yard: true, runtimes: true, mailpit: true }
+      terminal: String(data.settings.terminal || "system"),
+      showCreateTerminal: data.settings.showCreateTerminal !== false,
+      updates: data.settings.updates || { automatic: false, yard: true, runtimes: true, mailpit: true },
+      ai: data.settings.ai || { enabled: false, provider: "" },
+      share: data.settings.share || { enabled: false }
     }
+    refreshTerminals()
     refreshUpdates()
   }
 
@@ -246,6 +317,22 @@ Item {
     return phrases.t("settings.updateUnavailable")
   }
 
+  function laravelCliUpdateText() {
+    if (!phrases) return ""
+    if (!preferences.updates || preferences.updates.laravelCli !== true)
+      return phrases.t("settings.updateDisabled")
+    if (!updateResult || !updateResult.laravelCli) return phrases.t("settings.updateNotChecked")
+    var result = updateResult.laravelCli
+    if (result.status === "unchecked") return phrases.t("settings.updateNotChecked")
+    if (result.status === "available")
+      return phrases.t("settings.cliUpdateAvailable").arg(result.current).arg(result.latest)
+    if (result.status === "up-to-date")
+      return phrases.t("settings.cliUpToDate").arg(result.current)
+    if (result.status === "not-installed") return phrases.t("settings.cliNotInstalled")
+    if (result.status === "disabled") return phrases.t("settings.updateDisabled")
+    return phrases.t("settings.updateUnavailable")
+  }
+
   function runtimeUpdateText(item) {
     if (!phrases || !item) return ""
     var nameKey = "lang." + item.id
@@ -264,7 +351,7 @@ Item {
 
   function anyUpdateCategory() {
     var updates = preferences.updates || ({})
-    return updates.yard === true || updates.runtimes === true || updates.mailpit === true
+    return updates.yard === true || updates.runtimes === true || updates.mailpit === true || updates.laravelCli === true
   }
 
   function updateTimeText() {
@@ -272,7 +359,266 @@ Item {
     return phrases.t("settings.lastChecked").arg(updateResult.checkedAtText)
   }
 
-  Component.onCompleted: refresh()
+  function sharingOn() {
+    return preferences.share && preferences.share.enabled === true
+  }
+
+  function safePath(value) {
+    var text = String(value || "")
+    if (!/^\/[A-Za-z0-9._+/-]+$/.test(text) || text.indexOf("..") >= 0) return ""
+    return text
+  }
+
+  function projectNameOk(value) {
+    var text = String(value || "")
+    return /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(text) && text.indexOf("..") < 0
+  }
+
+  function syncShareNames() {
+    var out = []
+    var rows = host && Array.isArray(host.sites) ? host.sites : []
+    for (var i = 0; i < rows.length && out.length < 80; i++) {
+      var name = String(rows[i] && rows[i].name || "")
+      if (!projectNameOk(name) || out.indexOf(name) >= 0) continue
+      out.push(name)
+    }
+    shareNames = out
+    if (!(host && host.previewMode === true) && shareProject !== "" && out.indexOf(shareProject) < 0) {
+      shareProject = ""
+      shareReview = false
+    }
+  }
+
+  function shareWhen(epoch) {
+    var date = new Date(epoch * 1000)
+    try {
+      return date.toLocaleString(Qt.locale(Commons.I18n.formatLocale), "yyyy-MM-dd HH:mm")
+    } catch (e) {
+      return ""
+    }
+  }
+
+  function shareReviewUntil() {
+    return shareWhen(Math.floor(Date.now() / 1000) + shareMinutes * 60)
+  }
+
+  function filterShares(rows) {
+    var next = []
+    if (!Array.isArray(rows)) return next
+    for (var i = 0; i < rows.length && next.length < 40; i++) {
+      var row = rows[i]
+      var id = String(row && row.id || "")
+      var site = String(row && row.site || "")
+      var scope = String(row && row.scope || "")
+      var exp = Number(row && row.expiresAt)
+      if (!/^[0-9a-f]{8}$/.test(id) || !projectNameOk(site) || scope !== "name") continue
+      if (!isFinite(exp) || exp < 1000000000 || exp > 10000000000) continue
+      next.push({ id: id, site: site, expiresAt: exp })
+    }
+    return next
+  }
+
+  function refreshShareList(keepNotice) {
+    if (!host || host.previewMode === true || shareBusy || shareProc.running) return
+    shareBusy = true
+    shareKeepNotice = keepNotice === true
+    shareAction = "status"
+    shareProc.command = [yard(), "share", "status"]
+    shareProc.running = true
+  }
+
+  function applyShare(raw) {
+    var action = shareAction
+    shareBusy = false
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { data = null }
+    if (!data || data.ok !== true) {
+      shareNotice = host ? host.plain(data && data.error || "") : ""
+      if (shareNotice === "") shareNotice = phrases ? phrases.t("settings.shareFailed") : ""
+      return
+    }
+    if (data.reachable !== false) {
+      shares = []
+      shareNotice = phrases ? phrases.t("settings.shareUnexpected") : ""
+      return
+    }
+    if (action === "status") {
+      if (!Array.isArray(data.shares)) {
+        shareNotice = phrases ? phrases.t("settings.shareUnexpected") : ""
+        shares = []
+        return
+      }
+      shares = filterShares(data.shares)
+      if (!shareKeepNotice) shareNotice = ""
+      shareKeepNotice = false
+      return
+    }
+    if (action === "create") {
+      if (data.action !== "share-create" || data.scope !== "name" || !projectNameOk(data.site)) {
+        shareNotice = phrases ? phrases.t("settings.shareUnexpected") : ""
+        return
+      }
+      shareReview = false
+      shareNotice = phrases ? phrases.t("settings.shareCreated") : ""
+      refreshShareList(true)
+      return
+    }
+    if (action === "revoke") {
+      if (data.action !== "share-revoke" || !/^[0-9a-f]{8}$/.test(String(data.id || ""))) {
+        shareNotice = phrases ? phrases.t("settings.shareUnexpected") : ""
+        return
+      }
+      shareRevokeId = ""
+      shareNotice = phrases ? phrases.t("settings.shareRevoked") : ""
+      refreshShareList(true)
+    }
+  }
+
+  function createShare() {
+    if (!host || host.previewMode === true || shareBusy || preferencesBusy || host.busy) return
+    if (!shareReview || !sharingOn() || !projectNameOk(shareProject)) return
+    if (shareMinutes !== 15 && shareMinutes !== 60 && shareMinutes !== 240) return
+    shareBusy = true
+    shareAction = "create"
+    shareNotice = ""
+    shareProc.command = [yard(), "share", "create", shareProject, "--scope", "name", "--minutes", String(shareMinutes), "--yes"]
+    shareProc.running = true
+  }
+
+  function revokeShare() {
+    if (!host || host.previewMode === true || shareBusy || preferencesBusy || host.busy) return
+    if (!/^[0-9a-f]{8}$/.test(shareRevokeId)) return
+    shareBusy = true
+    shareAction = "revoke"
+    shareNotice = ""
+    shareProc.command = [yard(), "share", "revoke", shareRevokeId]
+    shareProc.running = true
+  }
+
+  function knownYardName(name) {
+    return ["error.log", "updates.json", "ai-conversation.json", "ports", "shares.json",
+            "dnsmasq.conf", "front-install.sh", "serve", "create", "nginx", "php", "services"].indexOf(name) >= 0
+  }
+
+  function loadFootprint() {
+    if (!host || host.previewMode === true || footprintBusy || removeBusy || footprintProc.running) return
+    footprintBusy = true
+    footprintAction = "status"
+    footprintProc.command = [yard(), "footprint"]
+    footprintProc.running = true
+  }
+
+  function applyFootprint(raw) {
+    var action = footprintAction
+    footprintBusy = false
+    removeBusy = false
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { data = null }
+    if (!data || data.ok !== true) {
+      footprintNotice = host ? host.plain(data && data.error || "") : ""
+      if (footprintNotice === "") footprintNotice = phrases ? phrases.t("settings.footprintFailed") : ""
+      return
+    }
+    if (action === "remove") {
+      if (data.projects !== "kept") {
+        footprintNotice = phrases ? phrases.t("settings.removeUnexpected") : ""
+        return
+      }
+      removeReview = false
+      removeData = false
+      footprintKeepNotice = true
+      footprintNotice = data.deleteData === true
+            ? (phrases ? phrases.t("settings.removeDoneData") : "")
+            : (phrases ? phrases.t("settings.removeDone") : "")
+      refresh()
+      return
+    }
+    var files = []
+    var rawFiles = Array.isArray(data.files) ? data.files : []
+    for (var i = 0; i < rawFiles.length && files.length < 40; i++) {
+      var name = String(rawFiles[i] && rawFiles[i].name || "")
+      var kind = String(rawFiles[i] && rawFiles[i].kind || "")
+      if (!knownYardName(name)) continue
+      if (kind !== "file" && kind !== "directory") continue
+      files.push({ name: name, kind: kind })
+    }
+    footprint = {
+      config: safePath(data.config),
+      configExists: data.configExists === true && safePath(data.config) !== "",
+      state: safePath(data.state),
+      stateExists: data.stateExists === true && safePath(data.state) !== "",
+      files: files,
+      serviceData: data.serviceData === true,
+      projectsKept: data.projects === "kept"
+    }
+    if (!footprintKeepNotice) footprintNotice = ""
+    footprintKeepNotice = false
+  }
+
+  function footprintLines() {
+    if (!footprint || !phrases) return []
+    var lines = []
+    lines.push(footprint.projectsKept ? phrases.t("settings.footprintProjects") : phrases.t("settings.footprintUnexpected"))
+    lines.push(footprint.configExists ? phrases.t("settings.footprintConfig").arg(footprint.config) : phrases.t("settings.footprintNoConfig"))
+    lines.push(footprint.stateExists ? phrases.t("settings.footprintState").arg(footprint.state) : phrases.t("settings.footprintNoState"))
+    if (footprint.files.length === 0) lines.push(phrases.t("settings.footprintNoFiles"))
+    for (var i = 0; i < footprint.files.length; i++) {
+      var kind = footprint.files[i].kind === "directory" ? phrases.t("settings.kindDirectory") : phrases.t("settings.kindFile")
+      lines.push(phrases.t("settings.footprintFile").arg(footprint.files[i].name).arg(kind))
+    }
+    lines.push(footprint.serviceData ? phrases.t("settings.footprintData") : phrases.t("settings.footprintNoData"))
+    lines.push(phrases.t("settings.footprintPlugin"))
+    lines.push(phrases.t("settings.footprintFront"))
+    return lines
+  }
+
+  function removeYard() {
+    if (!host || host.previewMode === true || removeBusy || footprintBusy || preferencesBusy || host.busy) return
+    if (!removeReview || !footprint || footprint.projectsKept !== true) return
+    removeBusy = true
+    footprintAction = "remove"
+    footprintNotice = ""
+    var args = [yard(), "remove-yard", "--yes"]
+    if (removeData && footprint.serviceData === true) args.push("--delete-data")
+    footprintProc.command = args
+    footprintProc.running = true
+  }
+
+  function applyPreview() {
+    preferences = {
+      projectRoots: ["/home/demo/Projects"],
+      defaultProjectRoot: "/home/demo/Projects",
+      terminal: "system",
+      showCreateTerminal: true,
+      updates: { automatic: false, yard: true, runtimes: true, mailpit: true, laravelCli: true },
+      ai: { enabled: false, provider: "" },
+      share: { enabled: true }
+    }
+    shareMinutes = 15
+    shareReview = true
+    shareRevokeId = ""
+    shareNotice = ""
+    shares = [{ id: "abc12345", site: "vite-demo", expiresAt: 1893456000 }]
+    shareProject = "vite-demo"
+    footprint = {
+      config: "/home/demo/.config/omarchy/yard.json",
+      configExists: true,
+      state: "/home/demo/.local/state/yard",
+      stateExists: true,
+      files: [{ name: "error.log", kind: "file" }, { name: "shares.json", kind: "file" }],
+      serviceData: true,
+      projectsKept: true
+    }
+    footprintNotice = ""
+    removeReview = true
+    removeData = false
+    syncShareNames()
+  }
+
+  Component.onCompleted: {
+    syncShareNames()
+    refresh()
+  }
 
   Connections {
     target: root.host
@@ -281,6 +627,11 @@ Item {
       root.updateResult = root.host.updateCheckResult
       root.updatesBusy = false
       root.updatesError = ""
+    }
+    function onSitesChanged() {
+      root.syncShareNames()
+      if (root.host && root.host.previewMode === true && root.shareNames.indexOf("vite-demo") >= 0)
+        root.shareProject = "vite-demo"
     }
   }
 
@@ -314,6 +665,93 @@ Item {
         text: root.phrases ? root.phrases.t("nav.none") : ""
         color: Qt.darker(Commons.Color.popups.text, 1.35)
         font.pixelSize: Style.font.bodySmall
+      }
+
+      Rectangle {
+        visible: root.sectionShown("settings.terminalTitle")
+        width: parent.width
+        radius: Style.cornerRadius
+        color: Qt.alpha(Commons.Color.popups.text, 0.045)
+        implicitHeight: terminalColumn.implicitHeight + Style.space(18)
+        height: implicitHeight
+
+        Column {
+          id: terminalColumn
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(9)
+          spacing: Style.space(5)
+
+          PlainText {
+            text: root.phrases ? root.phrases.t("settings.terminalTitle") : ""
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.terminalHelp") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          Flow {
+            width: parent.width
+            spacing: Style.space(5)
+            Repeater {
+              model: root.terminalOptions
+              delegate: Button {
+                required property var modelData
+                visible: modelData.available === true
+                text: root.terminalLabel(modelData.id)
+                bordered: false
+                selected: modelData.id === root.preferences.terminal
+                fontSize: Style.font.caption
+                enabled: !root.preferencesBusy && root.host && !root.host.busy
+                onClicked: root.runSettings(["settings", "terminal-set", modelData.id])
+              }
+            }
+          }
+          PlainText {
+            visible: !root.selectedTerminalAvailable() && !root.preferencesBusy
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.terminalUnavailable").arg(root.terminalLabel(root.preferences.terminal)) : ""
+            color: Commons.Color.urgent
+            font.pixelSize: Style.font.caption
+          }
+          Item {
+            width: parent.width
+            implicitHeight: createTerminalTitle.implicitHeight
+            PlainText {
+              id: createTerminalTitle
+              width: parent.width - createTerminalBox.implicitWidth - Style.space(12)
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("settings.showCreateTerminal") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            CheckBox {
+              id: createTerminalBox
+              anchors.right: parent.right
+              anchors.top: parent.top
+              checked: root.preferences.showCreateTerminal !== false
+              enabled: !root.preferencesBusy && root.host && !root.host.busy
+              onClicked: root.runSettings(["settings", "create-terminal-set", checked ? "true" : "false"])
+            }
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.showCreateTerminalHelp") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: terminalOptionsProc.running
+            text: root.phrases ? root.phrases.t("settings.terminalChecking") : ""
+            font.pixelSize: Style.font.caption
+          }
+        }
       }
 
       Rectangle {
@@ -487,6 +925,35 @@ Item {
             wrapMode: Text.WordWrap
             text: root.phrases ? root.phrases.t("settings.mailpitUpdateWarning") : ""
             color: Commons.Color.urgent
+            font.pixelSize: Style.font.caption
+          }
+
+          Item {
+            width: parent.width
+            implicitHeight: cliTitle.implicitHeight
+            PlainText {
+              id: cliTitle
+              width: parent.width - cliBox.implicitWidth - Style.space(12)
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("settings.checkLaravelCli") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            CheckBox {
+              id: cliBox
+              anchors.right: parent.right
+              anchors.top: parent.top
+              checked: root.preferences.updates && root.preferences.updates.laravelCli === true
+              enabled: !root.preferencesBusy && !root.updatesBusy && root.host && !root.host.busy
+              onClicked: root.setUpdatePreference("laravel-cli", checked)
+            }
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.laravelCliUpdateText()
+            color: root.updateResult && root.updateResult.laravelCli
+                   && root.updateResult.laravelCli.status === "available"
+                   ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.2)
             font.pixelSize: Style.font.caption
           }
 
@@ -729,10 +1196,459 @@ Item {
         }
       }
 
+      Rectangle {
+        visible: root.sectionShown("settings.optionalTitle")
+        width: parent.width
+        radius: Style.cornerRadius
+        color: Qt.alpha(Commons.Color.popups.text, 0.045)
+        implicitHeight: optionalColumn.implicitHeight + Style.space(18)
+        height: implicitHeight
+
+        Column {
+          id: optionalColumn
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(9)
+          spacing: Style.space(5)
+
+          PlainText {
+            text: root.phrases ? root.phrases.t("settings.optionalTitle") : ""
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.optionalHelp") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          Flow {
+            width: parent.width
+            spacing: Style.space(4)
+            Button {
+              text: root.phrases ? root.phrases.t("settings.aiOff") : ""
+              bordered: false
+              selected: !(root.preferences.ai && root.preferences.ai.enabled === true)
+              fontSize: Style.font.caption
+              enabled: !root.preferencesBusy && root.host && !root.host.busy
+              onClicked: root.runSettings(["settings", "ai-set", "off"])
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("settings.aiLocal") : ""
+              bordered: false
+              selected: root.preferences.ai && root.preferences.ai.enabled === true && root.preferences.ai.provider === "local"
+              fontSize: Style.font.caption
+              enabled: !root.preferencesBusy && root.host && !root.host.busy
+              onClicked: root.runSettings(["settings", "ai-set", "local"])
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("settings.aiXai") : ""
+              bordered: false
+              selected: root.preferences.ai && root.preferences.ai.enabled === true && root.preferences.ai.provider === "xai"
+              fontSize: Style.font.caption
+              enabled: !root.preferencesBusy && root.host && !root.host.busy
+              onClicked: root.runSettings(["settings", "ai-set", "xai"])
+            }
+          }
+        }
+      }
+
+      Rectangle {
+        visible: root.sectionShown("settings.shareTitle")
+        width: parent.width
+        radius: Style.cornerRadius
+        color: Qt.alpha(Commons.Color.popups.text, 0.045)
+        implicitHeight: shareColumn.implicitHeight + Style.space(18)
+        height: implicitHeight
+
+        Column {
+          id: shareColumn
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(9)
+          spacing: Style.space(5)
+
+          PlainText {
+            text: root.phrases ? root.phrases.t("settings.shareTitle") : ""
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.shareHelp") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.shareReachable") : ""
+            font.pixelSize: Style.font.caption
+          }
+          Flow {
+            width: parent.width
+            spacing: Style.space(4)
+            Button {
+              text: root.phrases ? root.phrases.t("settings.shareOff") : ""
+              bordered: false
+              selected: !root.sharingOn()
+              fontSize: Style.font.caption
+              enabled: !root.preferencesBusy && !root.shareBusy && root.host && !root.host.busy
+              onClicked: {
+                root.shareReview = false
+                root.runSettings(["settings", "share-set", "false"])
+              }
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("settings.shareOn") : ""
+              bordered: false
+              selected: root.sharingOn()
+              fontSize: Style.font.caption
+              enabled: !root.preferencesBusy && !root.shareBusy && root.host && !root.host.busy
+              onClicked: root.runSettings(["settings", "share-set", "true"])
+            }
+          }
+          PlainText {
+            visible: !root.sharingOn()
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.shareOffNote") : ""
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.sharingOn()
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.sharePick") : ""
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.sharingOn() && root.shareNames.length === 0
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.shareNoProjects") : ""
+            font.pixelSize: Style.font.caption
+          }
+          Flow {
+            visible: root.sharingOn() && root.shareNames.length > 0
+            width: parent.width
+            spacing: Style.space(4)
+            Repeater {
+              model: root.shareNames
+              Button {
+                required property string modelData
+                text: modelData
+                bordered: false
+                selected: modelData === root.shareProject
+                fontSize: Style.font.caption
+                enabled: !root.shareBusy && !root.preferencesBusy && root.host && !root.host.busy
+                onClicked: {
+                  root.shareProject = modelData
+                  root.shareReview = false
+                }
+              }
+            }
+          }
+          PlainText {
+            visible: root.sharingOn()
+            text: root.phrases ? root.phrases.t("settings.shareMinutesLabel") : ""
+            font.pixelSize: Style.font.caption
+          }
+          Flow {
+            visible: root.sharingOn()
+            width: parent.width
+            spacing: Style.space(4)
+            Button {
+              text: root.phrases ? root.phrases.t("settings.shareMinutes15") : ""
+              bordered: false
+              selected: root.shareMinutes === 15
+              fontSize: Style.font.caption
+              enabled: !root.shareBusy && root.host && !root.host.busy
+              onClicked: { root.shareMinutes = 15; root.shareReview = false }
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("settings.shareMinutes60") : ""
+              bordered: false
+              selected: root.shareMinutes === 60
+              fontSize: Style.font.caption
+              enabled: !root.shareBusy && root.host && !root.host.busy
+              onClicked: { root.shareMinutes = 60; root.shareReview = false }
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("settings.shareMinutes240") : ""
+              bordered: false
+              selected: root.shareMinutes === 240
+              fontSize: Style.font.caption
+              enabled: !root.shareBusy && root.host && !root.host.busy
+              onClicked: { root.shareMinutes = 240; root.shareReview = false }
+            }
+          }
+          Button {
+            visible: root.sharingOn() && !root.shareReview
+            text: root.phrases ? root.phrases.t("settings.shareReview") : ""
+            bordered: false
+            fontSize: Style.font.caption
+            enabled: root.projectNameOk(root.shareProject) && !root.shareBusy && !root.preferencesBusy && root.host && !root.host.busy
+            onClicked: root.shareReview = true
+          }
+          Column {
+            visible: root.sharingOn() && root.shareReview
+            width: parent.width
+            spacing: Style.space(5)
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases && root.projectNameOk(root.shareProject)
+                    ? root.phrases.t("settings.shareReviewBody").arg(root.shareProject).arg(root.shareReviewUntil())
+                    : ""
+              color: Commons.Color.warning
+              font.pixelSize: Style.font.caption
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Button {
+                text: root.phrases ? root.phrases.t("settings.shareCreate") : ""
+                bordered: false
+                selected: true
+                fontSize: Style.font.caption
+                enabled: root.projectNameOk(root.shareProject) && !root.shareBusy && !root.preferencesBusy && root.host && !root.host.busy
+                onClicked: root.createShare()
+              }
+              Button {
+                text: root.phrases ? root.phrases.t("settings.shareCancel") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: !root.shareBusy
+                onClicked: root.shareReview = false
+              }
+            }
+          }
+          PlainText {
+            visible: root.shares.length === 0
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.shareNone") : ""
+            font.pixelSize: Style.font.caption
+          }
+          Repeater {
+            model: root.shares
+            Column {
+              required property var modelData
+              width: shareColumn.width
+              spacing: Style.space(3)
+              PlainText {
+                text: root.phrases ? root.phrases.t("settings.shareRow").arg(modelData.site).arg(modelData.id) : ""
+                font.pixelSize: Style.font.caption
+              }
+              PlainText {
+                text: root.phrases ? root.phrases.t("settings.shareUntil").arg(root.shareWhen(modelData.expiresAt)) : ""
+                font.pixelSize: Style.font.caption
+              }
+              PlainText {
+                text: root.phrases ? root.phrases.t("settings.shareReachable") : ""
+                font.pixelSize: Style.font.caption
+              }
+              Button {
+                visible: root.shareRevokeId !== modelData.id
+                text: root.phrases ? root.phrases.t("settings.shareRevoke") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: !root.shareBusy && !root.preferencesBusy && root.host && !root.host.busy
+                onClicked: root.shareRevokeId = modelData.id
+              }
+              Column {
+                visible: root.shareRevokeId === modelData.id
+                width: parent.width
+                spacing: Style.space(4)
+                PlainText {
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: root.phrases ? root.phrases.t("settings.shareRevokeAsk") : ""
+                  color: Commons.Color.warning
+                  font.pixelSize: Style.font.caption
+                }
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(4)
+                  Button {
+                    text: root.phrases ? root.phrases.t("settings.shareRevokeConfirm") : ""
+                    bordered: false
+                    selected: true
+                    fontSize: Style.font.caption
+                    enabled: !root.shareBusy && !root.preferencesBusy && root.host && !root.host.busy
+                    onClicked: root.revokeShare()
+                  }
+                  Button {
+                    text: root.phrases ? root.phrases.t("settings.shareCancel") : ""
+                    bordered: false
+                    fontSize: Style.font.caption
+                    enabled: !root.shareBusy
+                    onClicked: root.shareRevokeId = ""
+                  }
+                }
+              }
+            }
+          }
+          Button {
+            text: root.phrases ? root.phrases.t("settings.refresh") : ""
+            bordered: false
+            fontSize: Style.font.caption
+            enabled: !root.shareBusy && root.host && !root.host.previewMode
+            onClicked: root.refreshShareList(false)
+          }
+          PlainText {
+            visible: root.shareNotice !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.shareNotice
+            font.pixelSize: Style.font.caption
+          }
+        }
+      }
+
+      Rectangle {
+        visible: root.sectionShown("settings.removeTitle")
+        width: parent.width
+        radius: Style.cornerRadius
+        color: Qt.alpha(Commons.Color.popups.text, 0.045)
+        implicitHeight: removeColumn.implicitHeight + Style.space(18)
+        height: implicitHeight
+
+        Column {
+          id: removeColumn
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(9)
+          spacing: Style.space(5)
+
+          PlainText {
+            text: root.phrases ? root.phrases.t("settings.removeTitle") : ""
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t("settings.removeHelp") : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.25)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            visible: root.footprint === null && root.footprintNotice === ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.phrases ? root.phrases.t(root.footprintBusy ? "settings.checking" : "settings.footprintEmpty") : ""
+            font.pixelSize: Style.font.caption
+          }
+          Repeater {
+            model: root.footprintLines()
+            PlainText {
+              required property string modelData
+              width: removeColumn.width
+              wrapMode: Text.WordWrap
+              text: modelData
+              font.pixelSize: Style.font.caption
+            }
+          }
+          Button {
+            text: root.phrases ? root.phrases.t("settings.refresh") : ""
+            bordered: false
+            fontSize: Style.font.caption
+            enabled: !root.footprintBusy && !root.removeBusy && root.host && !root.host.previewMode
+            onClicked: root.loadFootprint()
+          }
+          Button {
+            visible: root.footprint && root.footprint.projectsKept === true && !root.removeReview
+            text: root.phrases ? root.phrases.t("settings.removeReview") : ""
+            bordered: false
+            fontSize: Style.font.caption
+            enabled: !root.footprintBusy && !root.removeBusy && !root.preferencesBusy && root.host && !root.host.busy
+            onClicked: {
+              root.removeData = false
+              root.removeReview = true
+            }
+          }
+          Column {
+            visible: root.removeReview && root.footprint && root.footprint.projectsKept === true
+            width: parent.width
+            spacing: Style.space(5)
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("settings.removeAsk") : ""
+              color: Commons.Color.warning
+              font.pixelSize: Style.font.caption
+            }
+            Item {
+              width: parent.width
+              implicitHeight: removeDataLabel.implicitHeight
+              visible: root.footprint && root.footprint.serviceData === true
+              PlainText {
+                id: removeDataLabel
+                width: parent.width - removeDataBox.implicitWidth - Style.space(12)
+                wrapMode: Text.WordWrap
+                text: root.phrases ? root.phrases.t("settings.removeDataAsk") : ""
+                font.pixelSize: Style.font.caption
+              }
+              CheckBox {
+                id: removeDataBox
+                anchors.right: parent.right
+                anchors.top: parent.top
+                checked: root.removeData
+                enabled: !root.removeBusy && root.host && !root.host.busy
+                onClicked: root.removeData = checked
+              }
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Button {
+                text: root.phrases ? root.phrases.t("settings.removeConfirm") : ""
+                bordered: false
+                selected: true
+                fontSize: Style.font.caption
+                enabled: !root.removeBusy && !root.footprintBusy && !root.preferencesBusy && root.host && !root.host.busy
+                onClicked: root.removeYard()
+              }
+              Button {
+                text: root.phrases ? root.phrases.t("settings.removeCancel") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: !root.removeBusy
+                onClicked: {
+                  root.removeReview = false
+                  root.removeData = false
+                }
+              }
+            }
+          }
+          PlainText {
+            visible: root.footprintNotice !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: root.footprintNotice
+            font.pixelSize: Style.font.caption
+          }
+        }
+      }
+
       PlainText {
         width: parent.width
         wrapMode: Text.WordWrap
         text: root.phrases ? root.phrases.t("settings.savedAt") : ""
+        color: Qt.darker(Commons.Color.popups.text, 1.4)
+        font.pixelSize: Style.font.caption
+      }
+      PlainText {
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: root.phrases ? root.phrases.t("settings.stateAt") : ""
         color: Qt.darker(Commons.Color.popups.text, 1.4)
         font.pixelSize: Style.font.caption
       }
@@ -744,6 +1660,14 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applySettings(text)
+    }
+  }
+
+  Process {
+    id: terminalOptionsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyTerminalOptions(text)
     }
   }
 
@@ -776,6 +1700,22 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyPickedFolder(text)
+    }
+  }
+
+  Process {
+    id: shareProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyShare(text)
+    }
+  }
+
+  Process {
+    id: footprintProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyFootprint(text)
     }
   }
 }

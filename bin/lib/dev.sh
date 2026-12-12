@@ -1,5 +1,42 @@
 # Sourced by bin/yard. dev helpers.
 
+declare -gA YARD_PACKAGE_DEV_CACHE=()
+declare -gA YARD_PACKAGE_VITE_CACHE=()
+declare -gA YARD_PACKAGE_BUILD_CACHE=()
+declare -gA YARD_PACKAGE_NODE_CACHE=()
+
+package_scan_metadata() {
+  local file="$1" summary="" dev="false" vite="false" build="false" node=""
+  if [[ -n "${YARD_PACKAGE_DEV_CACHE[$file]+x}"
+        && -n "${YARD_PACKAGE_VITE_CACHE[$file]+x}"
+        && -n "${YARD_PACKAGE_BUILD_CACHE[$file]+x}"
+        && -n "${YARD_PACKAGE_NODE_CACHE[$file]+x}" ]]; then
+    return 0
+  fi
+  if [[ -f "$file" && ! -L "$file" ]]; then
+    summary=$(jq -r '
+      (.scripts.dev // null) as $dev
+      | [
+          (($dev | type) == "string"
+            and (($dev | sub("\\n+$"; "")) | length) > 0
+            and (($dev | sub("\\n+$"; "")) | length) <= 400
+            and (($dev | sub("\\n+$"; "")) | contains("\\n") | not)),
+          (((.dependencies.vite? // null) | type == "string")
+            or ((.devDependencies.vite? // null) | type == "string")),
+          (((.scripts.build // null) | type) == "string" and .scripts.build != ""),
+          (if ((.engines.node // null) | type) == "string" then .engines.node else "" end)
+        ] | @tsv
+    ' "$file" 2>/dev/null) || summary=""
+  fi
+  if [[ -n "$summary" ]]; then
+    IFS=$'\t' read -r dev vite build node <<< "$summary"
+  fi
+  YARD_PACKAGE_DEV_CACHE[$file]="$dev"
+  YARD_PACKAGE_VITE_CACHE[$file]="$vite"
+  YARD_PACKAGE_BUILD_CACHE[$file]="$build"
+  YARD_PACKAGE_NODE_CACHE[$file]="$node"
+}
+
 port_number_ok() {
   local port="$1"
   [[ "$port" =~ ^[0-9]+$ ]] || return 1
@@ -10,16 +47,20 @@ port_number_ok() {
 package_has_dev_script() {
   local file="$1" dev
   [[ -f "$file" && ! -L "$file" ]] || return 1
-  dev=$(jq -r 'if ((.scripts.dev // null) | type) == "string" then .scripts.dev else empty end' "$file" 2>/dev/null || true)
-  [[ -n "$dev" && "$dev" != *$'\n'* && ${#dev} -le 400 ]]
+  if [[ -z "${YARD_PACKAGE_DEV_CACHE[$file]+x}" ]]; then
+    package_scan_metadata "$file"
+  fi
+  [[ "${YARD_PACKAGE_DEV_CACHE[$file]:-false}" == true ]]
 }
 
 
 package_has_vite() {
   local file="$1"
   [[ -f "$file" && ! -L "$file" ]] || return 1
-  jq -e '((.dependencies.vite? // null) | type == "string") or ((.devDependencies.vite? // null) | type == "string")' \
-    "$file" >/dev/null 2>&1
+  if [[ -z "${YARD_PACKAGE_VITE_CACHE[$file]+x}" ]]; then
+    package_scan_metadata "$file"
+  fi
+  [[ "${YARD_PACKAGE_VITE_CACHE[$file]:-false}" == true ]]
 }
 
 
@@ -89,15 +130,21 @@ is_native_go() {
 
 dev_kind() {
   local dir="$1"
+  DEV_KIND=""
   if is_laravel_rust "$dir"; then
+    DEV_KIND=rust
     printf '%s\n' rust
   elif is_laravel_go "$dir"; then
+    DEV_KIND=go
     printf '%s\n' go
   elif is_vite_node "$dir"; then
+    DEV_KIND=ts
     printf '%s\n' ts
   elif is_native_rust "$dir"; then
+    DEV_KIND=rustnative
     printf '%s\n' rustnative
   elif is_native_go "$dir"; then
+    DEV_KIND=gonative
     printf '%s\n' gonative
   else
     return 1
@@ -175,9 +222,11 @@ rust_scan_listeners() {
 
 rust_listen_port() {
   local dir="$1" port
+  RUST_PORT=""
   if is_dry; then
     port=${YARD_DEV_PORT:-${YARD_RUST_PORT:-}}
     if [[ "$port" =~ ^[0-9]+$ ]] && port_number_ok "$port"; then
+      RUST_PORT=$port
       printf '%s\n' "$port"
       return 0
     fi
@@ -186,6 +235,7 @@ rust_listen_port() {
   [[ -n "${RUST_CWD_PORT[$dir]+x}" ]] || return 1
   port=${RUST_CWD_PORT[$dir]}
   port_number_ok "$port" || return 1
+  RUST_PORT=$port
   printf '%s\n' "$port"
 }
 
@@ -257,8 +307,12 @@ dev_proc_ours() {
 dev_owned() {
   local name="$1" dir="$2" kind="$3" state pid suffix
   name_ok "$name" || return 1
-  suffix=$(dev_pid_suffix "$kind") || return 1
-  state=$(state_path || true)
+  case "$kind" in
+    rust|go|ts|rustnative|gonative) suffix=$kind ;;
+    *) return 1 ;;
+  esac
+  state_path >/dev/null || return 1
+  state=${STATE_PATH_VALUE:-}
   [[ -n "$state" && -f "$state/serve/$name.$suffix.pid" && ! -L "$state/serve/$name.$suffix.pid" ]] || return 1
   IFS= read -r pid < "$state/serve/$name.$suffix.pid" || true
   pid=${pid//$'\r'/}

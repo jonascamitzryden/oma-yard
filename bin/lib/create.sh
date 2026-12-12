@@ -24,19 +24,21 @@ create_catalog() {
 
 
 create_kind_ok() {
-  local row id
+  local row id catalog
+  catalog=$(create_catalog)
   while IFS='|' read -r id _ _ _; do
     [[ "$id" == "$1" ]] && return 0
-  done < <(create_catalog)
+  done <<< "$catalog"
   return 1
 }
 
 
 create_needs_cli() {
-  local row id needs_cli
+  local row id needs_cli catalog
+  catalog=$(create_catalog)
   while IFS='|' read -r id needs_cli _ _; do
     [[ "$id" == "$1" ]] && [[ "$needs_cli" == 1 ]] && return 0
-  done < <(create_catalog)
+  done <<< "$catalog"
   return 1
 }
 
@@ -409,11 +411,21 @@ create_run_step() {
   [[ -x /usr/bin/setsid ]] || return 1
   # No --fork: this process stays a child, so wait returns its real status.
   if [[ -n "$cd_dir" ]]; then
-    setsid bash -c 'exec "$1" --cd "$2" exec -- "${@:3}"' \
-      bash "$mise" "$cd_dir" "$@" </dev/null >>"$log" 2>&1 &
+    if [[ "${YARD_CREATE_VISIBLE:-0}" == 1 ]]; then
+      setsid bash -c 'exec "$1" --cd "$2" exec -- "${@:3}"' \
+        bash "$mise" "$cd_dir" "$@" </dev/null > >(tee -a "$log") 2>&1 &
+    else
+      setsid bash -c 'exec "$1" --cd "$2" exec -- "${@:3}"' \
+        bash "$mise" "$cd_dir" "$@" </dev/null >>"$log" 2>&1 &
+    fi
   else
-    setsid bash -c 'exec "$1" exec -- "${@:2}"' \
-      bash "$mise" "$@" </dev/null >>"$log" 2>&1 &
+    if [[ "${YARD_CREATE_VISIBLE:-0}" == 1 ]]; then
+      setsid bash -c 'exec "$1" exec -- "${@:2}"' \
+        bash "$mise" "$@" </dev/null > >(tee -a "$log") 2>&1 &
+    else
+      setsid bash -c 'exec "$1" exec -- "${@:2}"' \
+        bash "$mise" "$@" </dev/null >>"$log" 2>&1 &
+    fi
   fi
   pid=$!
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
@@ -611,7 +623,7 @@ cmd_create_run() {
 
 cmd_create() {
   [[ $# -eq 2 ]] || die "usage: yard create <kind> <name>"
-  local kind="$1" name="$2" projects dir state count self i
+  local kind="$1" name="$2" projects dir state count self i show_terminal terminal
   create_kind_ok "$kind" || die "unknown kind"
   create_name_ok "$name" || die "Use a name that starts with a letter. Letters, numbers, and dashes only."
   projects=$(projects_root) || die "invalid path"
@@ -680,7 +692,15 @@ cmd_create() {
   chmod 600 "$state/create/log" || true
   self=$(yard_self)
   [[ -n "$self" && -x "$self" ]] || die "could not start"
-  setsid --fork -- "$self" create-run </dev/null >>"$state/create/log" 2>&1 || die "could not start"
+  show_terminal=$(jq -r '.showCreateTerminal == true' <<<"$(settings_load)")
+  if [[ "$show_terminal" == true ]]; then
+    terminal=$(terminal_bin || true)
+    [[ -n "$terminal" ]] || die "no terminal"
+    launch_terminal_closing "$terminal" "$projects" env YARD_CREATE_VISIBLE=1 "$self" create-run \
+      || die "could not open the project creation terminal"
+  else
+    setsid --fork -- "$self" create-run </dev/null >>"$state/create/log" 2>&1 || die "could not start"
+  fi
   for ((i = 0; i < 30; i++)); do
     if [[ -f "$state/create/pid" || -f "$state/create/result" ]]; then
       break

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.0-beta.15
+
+- Applications puts the Doctor and the Start, Browser, and Terminal actions above project details. Left and Right move through the visible project list.
+- PHP Xdebug can be enabled per installed mise version after a confirmation, and disabled without changing configuration Yard does not own.
+- An optional project summary stays off until Settings chooses On this computer or xAI. The preview leaves out `.env` files, keys, and credentials. Clear saved summary deletes the saved conversation on this computer.
+- Sharing stays off until Settings turns it on. A share stores a project name and an expiration. Yard does not start a tunnel, and the share is not reachable from another computer.
+- Settings lists Yard's own files and removes them only after a second confirmation. Projects stay. Service data stays unless that deletion is chosen separately.
+
 ## v0.1.0-beta.14
 
 - PHP servers Yard starts capture dump() on this computer, tied to the request that made it.

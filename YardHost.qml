@@ -68,6 +68,9 @@ Item {
   property var phpini: ({ memory: "", upload: "", post: "", ini: "", version: "" })
   property bool phpReady: false
   property bool phpRefreshPending: false
+  property var xdebugVersions: []
+  property bool xdebugBusy: false
+  property string xdebugError: ""
   property bool sitesRefreshPending: false
   property double runModalUntil: 0
   property var releaseLists: ({})
@@ -120,7 +123,7 @@ Item {
   function close() { dismissed() }
 
   function cyclePage(delta) {
-    var order = ["start", "apps", "services", "dumps", "php", "settings"]
+    var order = ["start", "apps", "services", "logs", "dumps", "php", "settings"]
     var index = 0
     for (var i = 0; i < order.length; i++) {
       if (order[i] === page) index = i
@@ -385,6 +388,51 @@ Item {
     if (previewMode || statusProc.running) return
     statusProc.command = [yardProgram(), "runtimes", "--json"]
     statusProc.running = true
+    refreshXdebug()
+  }
+
+  function refreshXdebug() {
+    if (previewMode || xdebugStatusProc.running) return
+    xdebugStatusProc.command = [yardProgram(), "xdebug", "status"]
+    xdebugStatusProc.running = true
+  }
+
+  function applyXdebugStatus(raw) {
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { return }
+    if (!data || data.ok !== true || !Array.isArray(data.versions)) return
+    var next = []
+    for (var i = 0; i < data.versions.length && next.length < 24; i++) {
+      var item = data.versions[i]
+      var version = cleanVersion(item && item.version)
+      var status = String(item && item.status || "")
+      if (!/^[0-9]+(\.[0-9]+){1,3}$/.test(version)) continue
+      if (["enabled", "disabled", "external", "broken", "unavailable"].indexOf(status) < 0) status = "unavailable"
+      next.push({ version: version, status: status })
+    }
+    xdebugVersions = next
+  }
+
+  function setXdebug(version, enabled) {
+    if (busy || xdebugBusy || previewMode) return
+    var safeVersion = cleanVersion(version)
+    if (!/^[0-9]+(\.[0-9]+){1,3}$/.test(safeVersion)) return
+    xdebugBusy = true
+    xdebugError = ""
+    xdebugActionProc.command = [yardProgram(), "xdebug", enabled ? "enable" : "disable", safeVersion]
+    xdebugActionProc.running = true
+  }
+
+  function finishXdebugAction(raw) {
+    xdebugBusy = false
+    var data
+    try { data = JSON.parse(String(raw || "")) } catch (e) { data = null }
+    if (!data || data.ok !== true) {
+      xdebugError = plain(data && data.error || "")
+      if (xdebugError === "") xdebugError = strings.t("php.xdebugFailed")
+      return
+    }
+    refreshXdebug()
   }
 
   function refreshSites() {
@@ -1316,7 +1364,7 @@ Item {
 
   function cleanLogId(value) {
     var text = String(value || "")
-    if (!/^(app|server|service|front|setup)\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(text)) return ""
+    if (!/^(app|server|dev|service|front|setup)\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(text)) return ""
     if (text.indexOf("..") >= 0) return ""
     return text
   }
@@ -1539,7 +1587,7 @@ Item {
       if (!item) continue
       var id = cleanLogId(item.id)
       var group = String(item.group || "")
-      if (id === "" || (group !== "app" && group !== "server" && group !== "service" && group !== "front" && group !== "setup")) continue
+      if (id === "" || (group !== "app" && group !== "server" && group !== "dev" && group !== "service" && group !== "front" && group !== "setup")) continue
       var title = plain(item.title)
       if (title === "") title = id
       out.push({
@@ -2038,6 +2086,26 @@ Item {
     }
     onExited: {
       if (root.phpRefreshPending) root.refreshPhp()
+    }
+  }
+
+  Process {
+    id: xdebugStatusProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyXdebugStatus(text)
+    }
+  }
+
+  Process {
+    id: xdebugActionProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.finishXdebugAction(text)
+    }
+    onExited: {
+      if (exitCode !== 0 && !root.xdebugError)
+        root.xdebugError = root.strings.t("php.xdebugFailed")
     }
   }
 

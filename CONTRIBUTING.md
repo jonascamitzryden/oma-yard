@@ -49,17 +49,28 @@ process termination.
 Run these commands from the repository root:
 
 ```bash
+bash tests/run
 omarchy plugin validate .
 qmllint -I "$OMARCHY_PATH/shell" ./*.qml
-bash -n bin/yard bin/yard-ensure bin/lib/*.sh
+bash -n bin/yard bin/yard-ensure bin/lib/*.sh tests/run
 jq -e . manifest.json >/dev/null
 jq -e . i18n/en.json >/dev/null
 git diff --check
 ```
 
-The public repository intentionally keeps its validation lightweight. If a
-change affects a supported project lifecycle, also exercise it with a
-temporary project and describe that manual validation in the pull request.
+`bash tests/run` uses a temporary HOME, configuration directory, state
+directory, projects, and release fixtures. It does not need network access,
+administrator access, Docker, or system services. Never point it at real Yard
+state.
+
+The automated suite covers the stable CLI, settings, project discovery and
+catalog, Yard and Laravel CLI release checks, output sanitization, visible
+project creation through a fake terminal, dry-run front-door setup, refusal to
+overwrite an unrelated user service, and preservation of user data. It does
+not replace the Omarchy-shell smoke review or real lifecycle testing for every
+project template, owned servers, containers, and privileged front-door system
+integration. If a change affects one of those workflows, use a temporary
+project and describe the additional manual validation in the pull request.
 
 ## Pull requests
 

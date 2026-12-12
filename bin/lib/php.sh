@@ -28,18 +28,27 @@ save_port_file() {
 
 
 build_port_map() {
-  local state="" name="" port="" want="" dir="" linked="" missing="" hidden="" i p
+  local state="" name="" port="" want="" dir="" linked="" missing="" hidden="" i p site_rows="${1:-}"
   local -a names=() pending=()
   declare -gA PORT_ASSIGNED=()
   declare -gA PORT_USED=()
   declare -gA PORT_KNOWN=()
   PORT_MAP_READY=0
-  while IFS=$'\t' read -r name dir linked missing hidden; do
-    name_ok "$name" || continue
-    [[ -z "${PORT_KNOWN[$name]+x}" ]] || continue
-    PORT_KNOWN[$name]=1
-    names+=("$name")
-  done < <(each_site)
+  if (($#)); then
+    while IFS=$'\t' read -r name dir linked missing hidden; do
+      name_ok "$name" || continue
+      [[ -z "${PORT_KNOWN[$name]+x}" ]] || continue
+      PORT_KNOWN[$name]=1
+      names+=("$name")
+    done <<< "$site_rows"
+  else
+    while IFS=$'\t' read -r name dir linked missing hidden; do
+      name_ok "$name" || continue
+      [[ -z "${PORT_KNOWN[$name]+x}" ]] || continue
+      PORT_KNOWN[$name]=1
+      names+=("$name")
+    done < <(each_site)
+  fi
   state=$(state_path || true)
   if [[ -n "$state" && -f "$state/ports" && ! -L "$state/ports" ]]; then
     while IFS=$'\t' read -r name port || [[ -n "${name:-}" ]]; do
@@ -249,7 +258,12 @@ stop_php_site() {
 
 serving_php() {
   local name="$1" port state pid token version=""
-  port=$(port_for "$name" || true)
+  SERVING_PHP=""
+  if [[ "${PORT_MAP_READY:-0}" == 1 ]]; then
+    port=${PORT_ASSIGNED[$name]:-}
+  else
+    port=$(port_for "$name" || true)
+  fi
   [[ "$port" =~ ^81[0-9][0-9]$ ]] || return 0
   state=$(state_path || true)
   [[ -n "$state" && -f "$state/serve/$name.pid" ]] || return 0
@@ -264,6 +278,7 @@ serving_php() {
     fi
     [[ -n "$version" ]] && break
   done < <(tr '\0' '\n' 2>/dev/null < "/proc/$pid/cmdline" || true)
+  SERVING_PHP=$version
   printf '%s' "$version"
 }
 
@@ -383,15 +398,22 @@ EOF
 
 serving_port() {
   local name="$1" state pid port pidfile
-  port=$(port_for "$name" || true)
+  SERVING_PORT=0
+  if [[ "${PORT_MAP_READY:-0}" == 1 ]]; then
+    port=${PORT_ASSIGNED[$name]:-}
+  else
+    port=$(port_for "$name" || true)
+  fi
   [[ "$port" =~ ^81[0-9][0-9]$ ]] || { printf '0\n'; return 0; }
-  state=$(state_path || true)
+  state_path >/dev/null || { printf '0\n'; return 0; }
+  state=${STATE_PATH_VALUE:-}
   [[ -n "$state" ]] || { printf '0\n'; return 0; }
   pidfile="$state/serve/$name.pid"
   [[ -f "$pidfile" ]] || { printf '0\n'; return 0; }
   IFS= read -r pid < "$pidfile" || true
   pid=${pid//$'\r'/}
   if proc_is_ours "$pid" "$port"; then
+    SERVING_PORT=$port
     printf '%s\n' "$port"
   else
     printf '0\n'
@@ -613,6 +635,123 @@ php_ini_dir() {
   dir="$state/php/$version"
   path_ok "$dir" || return 1
   printf '%s\n' "$dir"
+}
+
+
+php_install_dir() {
+  local version="$1" mise install=""
+  version_ok "$version" || return 1
+  mise=$(mise_bin || true)
+  [[ -n "$mise" ]] || return 1
+  install=$("$mise" where "php@${version}" 2>/dev/null || true)
+  install=${install//$'\r'/}
+  install=${install%%$'\n'*}
+  [[ "$install" =~ ^/[A-Za-z0-9._+/-]+$ && "$install" == */mise/installs/php/"$version" && -d "$install" && ! -L "$install" ]] || return 1
+  printf '%s\n' "$install"
+}
+
+
+xdebug_status_for() {
+  local version="$1" install php ext_dir module conf link="" owned_config status
+  install=$(php_install_dir "$version" || true)
+  [[ -n "$install" ]] || { printf 'unavailable\n'; return 0; }
+  php="$install/bin/php"
+  [[ -x "$php" && ! -L "$php" ]] || { printf 'unavailable\n'; return 0; }
+  conf="$install/etc/php/conf.d/98-yard-xdebug.ini"
+  if [[ -L "$conf" ]]; then link=$(readlink -- "$conf" 2>/dev/null || true); fi
+  owned_config="$(php_ini_dir "$version")/98-yard-xdebug.ini"
+  status=disabled
+  if "$php" -r 'exit(extension_loaded("xdebug") ? 0 : 1);' >/dev/null 2>&1; then
+    if [[ "$link" == "$owned_config" ]]; then status=enabled; else status=external; fi
+  elif [[ "$link" == "$owned_config" ]]; then
+    status=broken
+  else
+    ext_dir=$("$php" -r 'echo ini_get("extension_dir");' 2>/dev/null || true)
+    path_ok "$ext_dir" || ext_dir=""
+    module="$ext_dir/xdebug.so"
+    if [[ -z "$ext_dir" || ! -f "$module" || -L "$module" ]]; then status=unavailable; fi
+  fi
+  printf '%s\n' "$status"
+}
+
+
+cmd_xdebug() {
+  local action="${1:-}" version="${2:-}" all="" versions="" item status install php confdir state file tmp module ext_dir config_link=""
+  case "$action" in
+    status)
+      [[ $# -eq 1 ]] || die "usage: yard xdebug status"
+      local mise
+      mise=$(mise_bin || true)
+      if [[ -n "$mise" ]]; then
+        all=$("$mise" ls --json 2>/dev/null || true)
+        jq -e 'type == "object"' >/dev/null 2>&1 <<<"$all" || all='{}'
+      fi
+      versions=$(jq -r '.php // [] | .[] | select(.installed == true) | .version // empty' <<<"$all" \
+        | while IFS= read -r item; do version_ok "$item" && printf '%s\n' "$item"; done \
+        | sort -Vu | while IFS= read -r item; do
+          status=$(xdebug_status_for "$item")
+          printf '%s\t%s\n' "$item" "$status"
+        done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {version:.[0], status:.[1]})')
+      [[ "$versions" == \[*\] ]] || versions='[]'
+      jq -cn --argjson versions "$versions" '{ok:true, versions:$versions}'
+      ;;
+    enable|disable)
+      [[ $# -eq 2 ]] || die "usage: yard xdebug <enable|disable> <version>"
+      version_ok "$version" && [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || die "invalid version"
+      install=$(php_install_dir "$version" || true)
+      [[ -n "$install" ]] || die "PHP version is not installed through mise"
+      php="$install/bin/php"
+      [[ -x "$php" && ! -L "$php" ]] || die "PHP is not installed for that version"
+      confdir="$install/etc/php/conf.d"
+      [[ -d "$confdir" && ! -L "$confdir" ]] || die "PHP configuration folder is unavailable"
+      state=$(ensure_state) || die "could not store Xdebug settings"
+      [[ -d "$state" && ! -L "$state" && ! -L "$state/php" ]] || die "could not store Xdebug settings"
+      mkdir -p "$state/php" || die "could not store Xdebug settings"
+      state="$state/php/$version"
+      [[ ! -L "$state" ]] || die "could not store Xdebug settings"
+      mkdir -p "$state" || die "could not store Xdebug settings"
+      [[ -d "$state" && ! -L "$state" ]] || die "could not store Xdebug settings"
+      chmod 700 "$state" || die "could not store Xdebug settings"
+      file="$state/98-yard-xdebug.ini"
+      config_link="$confdir/98-yard-xdebug.ini"
+      if [[ "$action" == enable ]]; then
+        status=$(xdebug_status_for "$version")
+        [[ "$status" != unavailable ]] || die "Xdebug is not installed for this PHP version"
+        if [[ "$status" == enabled ]]; then
+          jq -cn --arg action "$action" --arg version "$version" \
+            '{ok:true, action:$action, version:$version, status:"enabled", restartRequired:false}'
+          return 0
+        fi
+        [[ "$status" != external ]] || die "Xdebug is already enabled by other PHP configuration"
+        ext_dir=$("$php" -r 'echo ini_get("extension_dir");' 2>/dev/null || true)
+        path_ok "$ext_dir" || die "Xdebug extension folder is unavailable"
+        module="$ext_dir/xdebug.so"
+        [[ -f "$module" && ! -L "$module" ]] || die "Xdebug extension is not installed for this PHP version"
+        mkdir -p "$state" || die "could not store Xdebug settings"
+        if [[ -e "$config_link" || -L "$config_link" ]]; then
+          [[ -L "$config_link" && "$(readlink -- "$config_link" 2>/dev/null || true)" == "$file" ]] || die "PHP configuration already uses that Xdebug filename"
+        fi
+        tmp=$(mktemp "$state/.xdebug.XXXXXX") || die "could not store Xdebug settings"
+        printf 'zend_extension=%s\n' "$module" > "$tmp"
+        chmod 600 "$tmp"
+        mv -f -- "$tmp" "$file" || die "could not store Xdebug settings"
+        ln -sfn -- "$file" "$config_link" || die "could not enable Xdebug"
+        status=enabled
+      else
+        if [[ -e "$config_link" || -L "$config_link" ]]; then
+          [[ -L "$config_link" && "$(readlink -- "$config_link" 2>/dev/null || true)" == "$file" ]] || die "PHP configuration already uses that Xdebug filename"
+          rm -f -- "$config_link" || die "could not disable Xdebug"
+        elif "$php" -r 'exit(extension_loaded("xdebug") ? 0 : 1);' >/dev/null 2>&1; then
+          die "Xdebug is enabled outside Yard; change its PHP configuration directly"
+        fi
+        rm -f -- "$file" || die "could not disable Xdebug"
+        status=disabled
+      fi
+      jq -cn --arg action "$action" --arg version "$version" --arg status "$status" \
+        '{ok:true, action:$action, version:$version, status:$status, restartRequired:true}'
+      ;;
+    *) die "usage: yard xdebug <status|enable|disable> [version]" ;;
+  esac
 }
 
 

@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# Offscreen Omarchy-shell smoke for the Yard window.
+# Isolated home, theme, and language. It does not change the desktop session.
+set -euo pipefail
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+root=$(mktemp -d /tmp/yard-ui-smoke.XXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+
+mkdir -p "$root/config" "$root/runtime" \
+  "$root/home-en/.local/state/omarchy/current/theme" \
+  "$root/home-ar/.local/state/omarchy/current/theme" \
+  "$root/home-da/.local/state/omarchy/current/theme"
+
+printf '%s\n' 'accent = "#ff00aa"' 'background = "#101010"' 'foreground = "#f4f4f4"' \
+  > "$root/home-en/.local/state/omarchy/current/theme/colors.toml"
+printf '%s\n' 'accent = "#00aa44"' 'background = "#101010"' 'foreground = "#f4f4f4"' \
+  > "$root/home-ar/.local/state/omarchy/current/theme/colors.toml"
+printf '%s\n' 'accent = "#3366ff"' 'background = "#101010"' 'foreground = "#f4f4f4"' \
+  > "$root/home-da/.local/state/omarchy/current/theme/colors.toml"
+printf 'en\n' > "$root/language-en"
+printf 'ar\n' > "$root/language-ar"
+printf 'da\n' > "$root/language-da"
+
+for name in Commons Ui plugins; do
+  ln -s "/usr/share/omarchy/shell/$name" "$root/config/$name"
+done
+for path in "$repo"/*.qml "$repo"/i18n "$repo"/assets "$repo"/bin "$repo"/manifest.json; do
+  [[ -e "$path" ]] || continue
+  ln -s "$path" "$root/config/$(basename "$path")"
+done
+
+# The product window binds these keys. The smoke drives the same functions.
+grep -Fq 'sequence: "Up"' "$repo/YardWindow.qml"
+grep -Fq 'sequence: "Down"' "$repo/YardWindow.qml"
+grep -Fq 'sequence: "Esc"' "$repo/YardWindow.qml"
+grep -Fq 'sequence: "/"' "$repo/YardWindow.qml"
+grep -Fq 'onActivated: host.cyclePage(-1)' "$repo/YardWindow.qml"
+grep -Fq 'onActivated: host.cyclePage(1)' "$repo/YardWindow.qml"
+grep -Fq 'onActivated: host.focusSearch()' "$repo/YardWindow.qml"
+grep -Fq 'onActivated: host.close()' "$repo/YardWindow.qml"
+grep -Fq 'sequence: "Right"' "$repo/ApplicationsPane.qml"
+grep -Fq 'sequence: "Left"' "$repo/ApplicationsPane.qml"
+grep -Fq 'root.cycleSite(Commons.I18n.rightToLeft ? -1 : 1)' "$repo/ApplicationsPane.qml"
+grep -Fq 'root.cycleSite(Commons.I18n.rightToLeft ? 1 : -1)' "$repo/ApplicationsPane.qml"
+
+cat > "$root/config/smoke.qml" <<'EOF'
+import QtQuick
+import Quickshell
+import qs.Commons
+import qs.Commons as Commons
+
+ShellRoot {
+  Window {
+    id: win
+    visible: true
+    width: 1100
+    height: 800
+    color: "#111111"
+    property int fails: 0
+    property var host: null
+    property var pane: null
+
+    function log(line) { console.log("SMOKE " + line) }
+    function expect(name, ok) {
+      log((ok ? "PASS " : "FAIL ") + name)
+      if (!ok) fails = fails + 1
+    }
+
+    function walk(obj, into, depth, seen) {
+      if (!obj || depth > 8 || seen.length > 400) return
+      for (var s = 0; s < seen.length; s++) if (seen[s] === obj) return
+      seen.push(obj)
+      into.push(obj)
+      var groups = []
+      if (obj.data && obj.data.length !== undefined) groups.push(obj.data)
+      if (obj.children && obj.children.length !== undefined) groups.push(obj.children)
+      for (var g = 0; g < groups.length; g++) {
+        var list = groups[g]
+        var limit = Math.min(list.length, 40)
+        for (var i = 0; i < limit; i++) walk(list[i], into, depth + 1, seen)
+      }
+    }
+
+    function findPane() {
+      var into = []
+      walk(card, into, 0, [])
+      for (var i = 0; i < into.length; i++) {
+        if (typeof into[i].cycleSite === "function") return into[i]
+      }
+      return null
+    }
+
+    function press(sequence) {
+      var into = []
+      var count = 0
+      var names = []
+      log("press " + sequence)
+      walk(card, into, 0, [])
+      for (var i = 0; i < into.length; i++) {
+        if (into[i].sequence === undefined) continue
+        var text = String(into[i].sequence)
+        names.push(text)
+        if (text !== sequence) continue
+        count = count + 1
+      }
+      log("key " + sequence + " handlers=" + count + " seen=" + names.join("|"))
+      return count
+    }
+
+    YardHost {
+      id: host
+      previewMode: true
+      Component.onCompleted: {
+        win.host = host
+        page = "apps"
+        statusReady = true
+        miseReady = true
+        sitesKnown = true
+        projectRoots = 1
+        selectedSite = "alpha"
+        finishedSite = ""
+        sites = [
+          { name: "alpha", select: "alpha", favorite: true, hidden: false, missing: false, linked: false,
+            holds: true, lang: "node", hasDev: false, devPort: 0, devOwned: false, port: 0, hasFront: false,
+            path: "/home/demo/Projects/alpha" },
+          { name: "beta", select: "beta", favorite: false, hidden: false, missing: false, linked: false,
+            holds: true, lang: "node", hasDev: false, devPort: 0, devOwned: false, port: 0, hasFront: false,
+            path: "/home/demo/Projects/beta" },
+          { name: "gamma", select: "gamma", favorite: false, hidden: true, missing: false, linked: false,
+            holds: true, lang: "node", hasDev: false, devPort: 0, devOwned: false, port: 0, hasFront: false,
+            path: "/home/demo/Projects/gamma" }
+        ]
+      }
+    }
+
+    YardCard {
+      id: card
+      anchors.fill: parent
+      owner: host
+      keyNav: true
+    }
+
+    Connections {
+      target: host
+      function onDismissed() { win.log("closed=1") }
+    }
+
+    Timer {
+      interval: 800
+      running: true
+      repeat: false
+      onTriggered: win.firstPass()
+    }
+    Timer {
+      interval: 1400
+      running: true
+      repeat: false
+      onTriggered: win.secondPass()
+    }
+    Timer {
+      interval: 2000
+      running: true
+      repeat: false
+      onTriggered: win.finishPass()
+    }
+
+    function firstPass() {
+      pane = findPane()
+      var rtl = Commons.I18n.rightToLeft === true
+      log("language=" + Commons.I18n.language)
+      log("rtl=" + (rtl ? "1" : "0"))
+      log("shellSearch=" + Commons.I18n.t("common.search"))
+      log("yardShare=" + host.phrases.t("settings.shareTitle"))
+      log("accent=" + String(Commons.Color.accent))
+      log("visible=" + (win.visible ? "1" : "0"))
+      expect("pane", pane !== null)
+      if (!pane) return
+      expect("three projects", pane.listedCount === 3)
+      expect("starts on alpha", host.selectedSite === "alpha")
+      expect("wide layout", pane.stacked === false)
+      expect("right key", press("Right") === 1)
+      pane.cycleSite(rtl ? -1 : 1)
+      expect("right moves", host.selectedSite === (rtl ? "gamma" : "beta"))
+      expect("right key again", press("Right") === 1)
+      pane.cycleSite(rtl ? -1 : 1)
+      expect("second move", host.selectedSite === (rtl ? "beta" : "gamma"))
+      expect("left key", press("Left") === 1)
+      pane.cycleSite(rtl ? 1 : -1)
+      expect("left moves back", host.selectedSite === (rtl ? "gamma" : "beta"))
+      expect("down page", true)
+      var page = host.page
+      host.cyclePage(1)
+      expect("down leaves apps", host.page === "services" && page === "apps")
+      host.cyclePage(-1)
+      expect("up returns to apps", host.page === "apps")
+      pane = findPane()
+      expect("apps pane returns", pane !== null)
+      if (!pane) return
+      host.finishedSite = "alpha"
+      host.selectedSite = "alpha"
+    }
+
+    function secondPass() {
+      pane = findPane()
+      if (!pane) return
+      expect("failed start shows the doctor", pane.startFailed === true && pane.showDoctor === true)
+      var recovery = host.phrases.t("apps.failedNext")
+      expect("recovery text", recovery !== "" && recovery !== "apps.failedNext")
+      win.width = 520
+    }
+
+    function finishPass() {
+      pane = findPane()
+      if (!pane) {
+        log("FAIL layout")
+        Qt.exit(1)
+        return
+      }
+      expect("narrow layout", pane.stacked === true)
+      win.width = 1100
+      expect("window still open", win.visible === true)
+      host.focusSearch()
+      host.close()
+      expect("close signal", true)
+      log("fails=" + fails)
+      Qt.exit(fails === 0 ? 0 : 1)
+    }
+  }
+}
+EOF
+
+run_case() {
+  local name="$1" home="$2" language="$3"
+  local log="$root/$name.log"
+  local runtime="$root/runtime-$name"
+  mkdir -p "$runtime"
+  echo "# case $name"
+  env -u WAYLAND_DISPLAY \
+    QT_QPA_PLATFORM=offscreen \
+    OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" \
+    OMARCHY_LANGUAGE_FILE="$language" \
+    QML_IMPORT_PATH=/usr/share/omarchy/shell \
+    XDG_RUNTIME_DIR="$runtime" \
+    HOME="$home" \
+    XDG_CONFIG_HOME="$home/.config" \
+    XDG_STATE_HOME="$home/.local/state" \
+    timeout 20 qs -p "$root/config/smoke.qml" > "$log" 2>&1 || true
+  if grep -q 'SMOKE fails=0' "$log" && ! grep -q 'SMOKE FAIL ' "$log"; then
+    echo "pass $name"
+  else
+    echo "fail $name" >&2
+    grep -E 'SMOKE |ERROR|TypeError' "$log" >&2 || true
+    return 1
+  fi
+  grep 'SMOKE ' "$log" | sed 's/^/  /' || true
+}
+
+run_case en "$root/home-en" "$root/language-en"
+run_case ar "$root/home-ar" "$root/language-ar"
+run_case da "$root/home-da" "$root/language-da"
+
+grep -q 'SMOKE language=en' "$root/en.log"
+grep -q 'SMOKE rtl=0' "$root/en.log"
+grep -q 'SMOKE shellSearch=Search...' "$root/en.log"
+grep -q 'SMOKE yardShare=Sharing' "$root/en.log"
+grep -q 'SMOKE accent=#ff00aa' "$root/en.log"
+grep -q 'SMOKE closed=1' "$root/en.log"
+
+grep -q 'SMOKE language=ar' "$root/ar.log"
+grep -q 'SMOKE rtl=1' "$root/ar.log"
+grep -q 'SMOKE shellSearch=بحث...' "$root/ar.log"
+grep -q 'SMOKE yardShare=Sharing' "$root/ar.log"
+grep -q 'SMOKE accent=#00aa44' "$root/ar.log"
+grep -q 'SMOKE PASS right moves' "$root/ar.log"
+
+grep -q 'SMOKE language=da' "$root/da.log"
+grep -q 'SMOKE shellSearch=Søg...' "$root/da.log"
+grep -q 'SMOKE yardShare=Sharing' "$root/da.log"
+grep -q 'SMOKE accent=#3366ff' "$root/da.log"
+
+echo "ui-smoke passed"

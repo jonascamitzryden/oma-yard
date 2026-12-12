@@ -1,17 +1,101 @@
 # Sourced by bin/yard. sites helpers.
 
-park_roots() {
+declare -ga YARD_PARK_ROOT_CACHE=()
+declare -g YARD_PARK_ROOT_CACHE_READY=0
+declare -gA YARD_STACK_ROWS=()
+declare -gA YARD_STACK_BAD=()
+declare -gA YARD_STACK_SEEN=()
+declare -gA YARD_PHP_WANTS=()
+declare -gA YARD_PHP_SEEN=()
+declare -g YARD_STACK_READY=0
+declare -gA PARK_LABEL_BY_PARENT=()
+declare -g PARK_LABEL_READY=0
+declare -gA ALIAS_INDEX=()
+declare -g ALIAS_INDEX_READY=0
+declare -ga CATALOG_TOOL_IDS=()
+declare -g CATALOG_TOOLS_READY=0
+
+cache_park_roots() {
   local root
+  [[ "$YARD_PARK_ROOT_CACHE_READY" == 1 ]] && return 0
+  YARD_PARK_ROOT_CACHE=()
   if [[ -n "${YARD_PARK_ROOT:-}" ]]; then
     if [[ ${YARD_PARK_ROOT} =~ ^/[A-Za-z0-9._+/-]+$ && -d ${YARD_PARK_ROOT} ]]; then
-      printf '%s\n' "$YARD_PARK_ROOT"
+      YARD_PARK_ROOT_CACHE+=("$YARD_PARK_ROOT")
     fi
-    return 0
+  else
+    while IFS= read -r root; do
+      [[ -d "$root" && ! -L "$root" ]] || continue
+      YARD_PARK_ROOT_CACHE+=("$root")
+    done < <(settings_project_roots || true)
   fi
-  while IFS= read -r root; do
-    [[ -d "$root" && ! -L "$root" ]] || continue
+  YARD_PARK_ROOT_CACHE_READY=1
+}
+
+park_roots() {
+  local root
+  cache_park_roots
+  for root in "${YARD_PARK_ROOT_CACHE[@]}"; do
     printf '%s\n' "$root"
-  done < <(settings_project_roots || true)
+  done
+}
+
+
+cache_package_metadata_for_projects() {
+  local root root_real file dir name linked missing hidden dev vite build node
+  local count=0
+  local -a files=()
+  local -A seen=()
+  cache_park_roots
+  for root in "${YARD_PARK_ROOT_CACHE[@]}"; do
+    root_real=$(realpath -e "$root" 2>/dev/null || true)
+    [[ -n "$root_real" ]] || continue
+    while IFS= read -r file; do
+      dir=${file%/package.json}
+      name=${dir##*/}
+      name_ok "$name" || continue
+      [[ -d "$dir" && ! -L "$dir" && -f "$file" && ! -L "$file" ]] || continue
+      [[ -z "${seen[$file]+x}" ]] || continue
+      seen[$file]=1
+      files+=("$file")
+      count=$((count + 1))
+      (( count >= 40 )) && break
+    done < <(find "$root_real" -mindepth 2 -maxdepth 2 -type f -name package.json ! -path '*/.*/*' | sort)
+    (( count >= 40 )) && break
+  done
+  while IFS=$'\t' read -r name dir; do
+    path_ok "$dir" || continue
+    file="$dir/package.json"
+    name_ok "$name" || continue
+    [[ -d "$dir" && ! -L "$dir" && -f "$file" && ! -L "$file" ]] || continue
+    [[ -z "${seen[$file]+x}" ]] || continue
+    seen[$file]=1
+    files+=("$file")
+    count=$((count + 1))
+    (( count >= 40 )) && break
+  done < <(read_link_rows)
+  ((${#files[@]})) || return 0
+  while IFS=$'\t' read -r file dev vite build node; do
+    path_ok "$file" || continue
+    YARD_PACKAGE_DEV_CACHE[$file]="$dev"
+    YARD_PACKAGE_VITE_CACHE[$file]="$vite"
+    YARD_PACKAGE_BUILD_CACHE[$file]="$build"
+    YARD_PACKAGE_NODE_CACHE[$file]="$node"
+  done < <(jq -r '
+    input_filename as $file
+    | (.scripts.dev // null) as $dev
+    | [
+        $file,
+        (($dev | type) == "string"
+          and (($dev | sub("\\n+$"; "")) | length) > 0
+          and (($dev | sub("\\n+$"; "")) | length) <= 400
+          and (($dev | sub("\\n+$"; "")) | contains("\\n") | not)),
+        (((.dependencies.vite? // null) | type == "string")
+          or ((.devDependencies.vite? // null) | type == "string")),
+        (((.scripts.build // null) | type) == "string" and .scripts.build != ""),
+        (if ((.engines.node // null) | type) == "string" then .engines.node else "" end)
+      ] | @tsv
+  ' "${files[@]}" 2>/dev/null || true)
 }
 
 
@@ -61,27 +145,30 @@ is_linked_dir() {
 read_site_lang() {
   local dir="$1"
   if [[ -f "$dir/Cargo.toml" && ! -L "$dir/Cargo.toml" ]]; then
-    printf '%s\n' rust
+    SITE_LANG=rust
   elif [[ -f "$dir/go.mod" && ! -L "$dir/go.mod" ]]; then
-    printf '%s\n' go
+    SITE_LANG=go
   elif [[ -f "$dir/composer.json" && ! -L "$dir/composer.json" ]] || [[ -f "$dir/artisan" && ! -L "$dir/artisan" ]]; then
-    printf '%s\n' php
+    SITE_LANG=php
   elif [[ -f "$dir/package.json" && ! -L "$dir/package.json" ]]; then
-    printf '%s\n' node
+    SITE_LANG=node
   else
-    printf '%s\n' php
+    SITE_LANG=php
   fi
+  printf '%s\n' "$SITE_LANG"
 }
 
 
 read_rust_wants() {
   local dir="$1" file line value=""
+  RUST_WANTS=""
   file="$dir/Cargo.toml"
   [[ -f "$file" && ! -L "$file" ]] || return 0
   line=$(grep -E '^[[:space:]]*rust-version[[:space:]]*=' "$file" | head -n 1 || true)
   value=$(printf '%s\n' "$line" | sed -nE 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p')
   [[ -n "$value" ]] || value=$(printf '%s\n' "$line" | sed -nE "s/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*'([^']*)'.*/\1/p")
   version_ok "$value" || value=""
+  RUST_WANTS=$value
   printf '%s' "$value"
 }
 
@@ -154,6 +241,7 @@ stack_installed_ok() {
 stack_normalize_installed() {
   local v="$1"
   [[ "$v" == v* ]] && v="${v#v}"
+  NORM_LOCK=$v
   printf '%s' "$v"
 }
 
@@ -171,7 +259,8 @@ stack_normalize_ask() {
     ^*|~*|=*) lead="${v:0:1}"; v="${v:1}" ;;
   esac
   [[ "$v" == v* ]] && v="${v#v}"
-  printf '%s%s' "$lead" "$v"
+  NORM_ASK="${lead}${v}"
+  printf '%s' "$NORM_ASK"
 }
 
 
@@ -199,20 +288,49 @@ stack_product_packages() {
 }
 
 
+stack_products_into() {
+  STACK_PRODUCTS=()
+  case "$1" in
+    statamic) STACK_PRODUCTS=(statamic/cms) ;;
+    filament) STACK_PRODUCTS=(filament/filament) ;;
+    livewire) STACK_PRODUCTS=(livewire/livewire) ;;
+    flux) STACK_PRODUCTS=(livewire/flux) ;;
+    volt) STACK_PRODUCTS=(livewire/volt) ;;
+    fortify) STACK_PRODUCTS=(laravel/fortify) ;;
+    sanctum) STACK_PRODUCTS=(laravel/sanctum) ;;
+    horizon) STACK_PRODUCTS=(laravel/horizon) ;;
+    reverb) STACK_PRODUCTS=(laravel/reverb) ;;
+    inertia) STACK_PRODUCTS=(@inertiajs/react @inertiajs/vue3 @inertiajs/svelte inertiajs/inertia-laravel @inertiajs/vite) ;;
+    react) STACK_PRODUCTS=(react) ;;
+    vue) STACK_PRODUCTS=(vue) ;;
+    svelte) STACK_PRODUCTS=(svelte) ;;
+    alpine) STACK_PRODUCTS=(alpinejs) ;;
+    tailwind) STACK_PRODUCTS=(tailwindcss) ;;
+    vite) STACK_PRODUCTS=(vite-plus vite) ;;
+  esac
+}
+
+
 stack_fill_version() {
   local id="$1" pkg spec
-  while IFS= read -r pkg; do
+  STACK_LINE_FROM=""
+  STACK_LINE_VER=""
+  stack_products_into "$id"
+  for pkg in "${STACK_PRODUCTS[@]}"; do
     [[ -n "$pkg" && -n "${STACK_LOCK[$pkg]+x}" ]] || continue
-    printf '%s\n%s' lock "${STACK_LOCK[$pkg]}"
+    STACK_LINE_FROM=lock
+    STACK_LINE_VER=${STACK_LOCK[$pkg]}
     return 0
-  done < <(stack_product_packages "$id")
-  while IFS= read -r pkg; do
+  done
+  for pkg in "${STACK_PRODUCTS[@]}"; do
     [[ -n "$pkg" && -n "${STACK_ASK[$pkg]+x}" ]] || continue
     spec="${STACK_ASK[$pkg]}"
     stack_asked_ok "$spec" || continue
-    printf '%s\n%s' ask "$(stack_normalize_ask "$spec")"
+    stack_normalize_ask "$spec" >/dev/null
+    STACK_LINE_FROM=ask
+    STACK_LINE_VER=$NORM_ASK
     return 0
-  done < <(stack_product_packages "$id")
+  done
   return 0
 }
 
@@ -226,23 +344,194 @@ stack_cat_or_null() {
 }
 
 
+stack_take_row() {
+  local kind="$1" name="$2" spec="$3"
+  [[ -n "$name" ]] || return 0
+  stack_name_ok "$name" || return 0
+  if [[ "$kind" == have ]]; then
+    STACK_HAVE["$name"]=1
+    [[ -n "$spec" && ${#spec} -le 80 ]] || return 0
+    STACK_ASK["$name"]="$spec"
+  elif [[ "$kind" == lock ]]; then
+    stack_installed_ok "$spec" || return 0
+    stack_normalize_installed "$spec" >/dev/null
+    STACK_LOCK["$name"]=$NORM_LOCK
+  fi
+}
+
+
+# One jq reads every project manifest. A file that is not JSON marks that
+# project bad and drops its stack rows, matching the old per-project jq.
+cache_project_stacks() {
+  local rows="${1-}"
+  [[ "$YARD_STACK_READY" == 1 ]] && return 0
+  YARD_STACK_ROWS=()
+  YARD_STACK_BAD=()
+  YARD_STACK_SEEN=()
+  YARD_PHP_WANTS=()
+  YARD_PHP_SEEN=()
+  local name dir linked missing hidden holds holder count=0
+  local -a dirs=()
+  local -A seen_dir=()
+  local payload out line d kind c3 c4 role path body
+  while IFS=$'\t' read -r name dir linked missing hidden holds holder || [[ -n "${name:-}" ]]; do
+    (( count >= 40 )) && break
+    name_ok "$name" || continue
+    [[ "$missing" == "0" && -n "$dir" ]] || continue
+    path_ok "$dir" || continue
+    [[ -z "${seen_dir[$dir]+x}" ]] || continue
+    seen_dir["$dir"]=1
+    dirs+=("$dir")
+    count=$((count + 1))
+  done <<< "$rows"
+  if ((${#dirs[@]} == 0)); then
+    YARD_STACK_READY=1
+    return 0
+  fi
+  payload=$(mktemp)
+  out=$(mktemp)
+  {
+    for dir in "${dirs[@]}"; do
+      for role in composer package clock plock; do
+        case "$role" in
+          composer) path="$dir/composer.json" ;;
+          package) path="$dir/package.json" ;;
+          clock) path="$dir/composer.lock" ;;
+          plock) path="$dir/package-lock.json" ;;
+        esac
+        printf '%s\0%s\0' "$dir" "$role"
+        if [[ -f "$path" && ! -L "$path" ]]; then
+          body=$(<"$path") || body=""
+          printf '%s' "$body"
+        else
+          printf 'null'
+        fi
+        printf '\0'
+      done
+    done
+  } > "$payload"
+  if ! jq -Rrs "$(stack_interesting_def)"'
+def bag: if type == "object" then . else {} end;
+def parsed:
+  if . == "null" or ((gsub("[[:space:]]+"; "") | length) == 0) then {ok:true, doc:null}
+  else try {ok:true, doc:fromjson} catch {ok:false, doc:null} end;
+def specs($doc):
+  if $doc == null then empty
+  else
+    [ ($doc.require | bag), ($doc["require-dev"] | bag), ($doc.dependencies | bag), ($doc.devDependencies | bag) ]
+    | add
+    | to_entries[]
+    | select((.key | interesting) and (.value | type) == "string")
+    | select((.key | test("[\t\n\r\\\\\"]") | not) and (.value | test("[\t\n\r\\\\\"]") | not))
+    | ["have", .key, .value]
+  end;
+def locks_composer($doc):
+  if $doc == null then empty
+  else
+    [ $doc.packages[]?, $doc["packages-dev"][]? ]
+    | .[]
+    | select((.name | interesting) and (.version | type) == "string")
+    | select((.name | test("[\t\n\r\\\\\"]") | not) and (.version | test("[\t\n\r\\\\\"]") | not))
+    | ["lock", .name, .version]
+  end;
+def locks_npm($doc):
+  if $doc == null then empty
+  elif (($doc.packages | type) == "object") and (($doc.packages | length) > 0) then
+    $doc.packages
+    | to_entries[]
+    | select(.key | startswith("node_modules/"))
+    | .key[13:] as $name
+    | select($name | contains("node_modules/") | not)
+    | select($name | interesting)
+    | select((.value.version | type) == "string")
+    | select(($name | test("[\t\n\r\\\\\"]") | not) and (.value.version | test("[\t\n\r\\\\\"]") | not))
+    | ["lock", $name, .value.version]
+  else
+    ($doc.dependencies // {})
+    | to_entries[]
+    | select((.key | interesting) and (.value.version | type) == "string")
+    | select((.key | test("[\t\n\r\\\\\"]") | not) and (.value.version | test("[\t\n\r\\\\\"]") | not))
+    | ["lock", .key, .value.version]
+  end;
+def rows_for($role; $doc):
+  if $role == "composer" or $role == "package" then specs($doc)
+  elif $role == "clock" then locks_composer($doc)
+  elif $role == "plock" then locks_npm($doc)
+  else empty end;
+split("\u0000")
+| if (length > 0 and .[-1] == "") then .[:-1] else . end
+| [ range(0; length; 3) as $i | {dir:.[$i], role:.[$i+1], body:(.[$i+2] | parsed)} ]
+| group_by(.dir)[]
+| . as $files
+| ($files[0].dir) as $dir
+| select($dir != null and $dir != "")
+| (first($files[] | select(.role == "composer")) // {body:{ok:false, doc:null}}) as $composer
+| if ($composer.body.ok and (($composer.body.doc.require.php // null) | type) == "string"
+      and (($composer.body.doc.require.php | test("[\t\n\r]")) | not))
+    then "\($dir)\tphp\t\($composer.body.doc.require.php)"
+    else empty end,
+  (if any($files[]; .body.ok | not) then "\($dir)\tbad"
+   else
+     $files[]
+     | .role as $role
+     | .body.doc as $doc
+     | rows_for($role; $doc)
+     | "\($dir)\t\(.[0])\t\(.[1])\t\(.[2])"
+   end)
+' "$payload" > "$out"; then
+    rm -f "$payload" "$out"
+    return 0
+  fi
+  rm -f "$payload"
+  while IFS=$'\t' read -r d kind c3 c4 || [[ -n "${d:-}" ]]; do
+    [[ -n "$d" ]] || continue
+    path_ok "$d" || continue
+    case "$kind" in
+      bad) YARD_STACK_BAD["$d"]=1 ;;
+      php)
+        YARD_PHP_SEEN["$d"]=1
+        YARD_PHP_WANTS["$d"]=$c3
+        ;;
+      have|lock)
+        [[ -n "$c3" ]] || continue
+        YARD_STACK_ROWS["$d"]+="${kind}"$'\t'"${c3}"$'\t'"${c4}"$'\n'
+        ;;
+    esac
+  done < "$out"
+  rm -f "$out"
+  for dir in "${dirs[@]}"; do
+    YARD_STACK_SEEN["$dir"]=1
+    if [[ -z "${YARD_PHP_SEEN[$dir]+x}" ]]; then
+      YARD_PHP_SEEN["$dir"]=1
+      YARD_PHP_WANTS["$dir"]=""
+    fi
+  done
+  YARD_STACK_READY=1
+}
+
+
 read_stack() {
-  local dir="$1" id line from ver kind name spec tsv
+  local dir="$1" id line from ver kind name spec
+  local stack_json='[' stack_first=1 stack_feed="" use_feed=0
   local -A STACK_HAVE=()
   local -A STACK_ASK=()
   local -A STACK_LOCK=()
   local -a found=()
-  while IFS=$'\t' read -r kind name spec; do
-    [[ -n "$name" ]] || continue
-    stack_name_ok "$name" || continue
-    if [[ "$kind" == have ]]; then
-      STACK_HAVE["$name"]=1
-      [[ -n "$spec" && ${#spec} -le 80 ]] || continue
-      STACK_ASK["$name"]="$spec"
-    elif [[ "$kind" == lock ]]; then
-      stack_installed_ok "$spec" || continue
-      STACK_LOCK["$name"]=$(stack_normalize_installed "$spec")
+  SITE_STACK_JSON='[]'
+  if [[ "${YARD_STACK_SEEN[$dir]:-}" == 1 ]]; then
+    if [[ "${YARD_STACK_BAD[$dir]:-}" == 1 ]]; then
+      return 0
     fi
+    stack_feed=${YARD_STACK_ROWS[$dir]:-}
+    use_feed=1
+  fi
+  if [[ "$use_feed" == 1 ]]; then
+    while IFS=$'\t' read -r kind name spec; do
+      stack_take_row "$kind" "$name" "$spec"
+    done <<< "$stack_feed"
+  else
+  while IFS=$'\t' read -r kind name spec; do
+    stack_take_row "$kind" "$name" "$spec"
   done < <(jq -nr \
     --slurpfile composer <(stack_cat_or_null "$dir/composer.json") \
     --slurpfile package <(stack_cat_or_null "$dir/package.json") \
@@ -290,6 +579,7 @@ read_stack() {
       end;
     specs($composer[0]), specs($package[0]), locks_composer($clock[0]), locks_npm($plock[0])
   ' || true)
+  fi
   stack_have_name statamic/cms && found+=(statamic)
   stack_have_name filament/filament && found+=(filament)
   stack_have_name livewire/livewire && found+=(livewire)
@@ -324,34 +614,35 @@ read_stack() {
     found=("${found[@]:0:12}")
   fi
   if ((${#found[@]} == 0)); then
-    printf '%s' '[]'
     return 0
   fi
-  tsv=""
+  stack_json='['
+  stack_first=1
   for id in "${found[@]}"; do
     from=""
     ver=""
-    line=$(stack_fill_version "$id" || true)
-    if [[ "$line" == *$'\n'* ]]; then
-      from=${line%%$'\n'*}
-      ver=${line#*$'\n'}
-    fi
+    stack_fill_version "$id" || true
+    from=$STACK_LINE_FROM
+    ver=$STACK_LINE_VER
     if [[ "$from" != lock && "$from" != ask ]]; then
       from=""
       ver=""
     fi
-    [[ "$id" != *$'\t'* && "$ver" != *$'\t'* && "$ver" != *$'\n'* ]] || continue
-    tsv+="${id}"$'\t'"${from}"$'\t'"${ver}"$'\n'
+    [[ "$id" != *$'\t'* && "$ver" != *$'\t'* && "$ver" != *$'\n'* && "$ver" != *\"* && "$ver" != *\\* ]] || continue
+    [[ "$stack_first" == 1 ]] || stack_json+=','
+    stack_first=0
+    if [[ -n "$ver" && ( "$from" == lock || "$from" == ask ) ]]; then
+      stack_json+="{\"id\":\"${id}\",\"version\":\"${ver}\",\"from\":\"${from}\"}"
+    else
+      stack_json+="{\"id\":\"${id}\"}"
+    fi
   done
-  [[ -n "$tsv" ]] || { printf '%s' '[]'; return 0; }
-  printf '%s' "$tsv" | jq -Rsc '
-    split("\n")
-    | map(select(length > 0) | split("\t")
-        | if (.[1] == "lock" or .[1] == "ask") and ((.[2] // "") | length) > 0
-          then {id: .[0], version: .[2], from: .[1]}
-          else {id: .[0]}
-          end)
-  '
+  stack_json+=']'
+  if [[ "$stack_first" == 1 ]]; then
+    SITE_STACK_JSON='[]'
+  else
+    SITE_STACK_JSON=$stack_json
+  fi
 }
 
 
@@ -361,7 +652,7 @@ read_stack() {
 # The holder keeps the name. The other row is not a second DNS name.
 scan_site_rows() {
   local -A hidden=() seen=() holder_of=()
-  local state name path dir real count=0 root root_real hide_flag holder missing
+  local state name path dir count=0 root root_real hide_flag holder missing
   state=$(state_path || true)
   if [[ -n "$state" && -f "$state/hidden" ]]; then
     while IFS= read -r name || [[ -n "$name" ]]; do
@@ -378,22 +669,20 @@ scan_site_rows() {
     [[ -n "$root_real" ]] || continue
     while IFS= read -r dir; do
       (( count >= 40 )) && break
-      name=$(basename "$dir")
+      name=${dir##*/}
       name_ok "$name" || continue
       [[ -d "$dir" && ! -L "$dir" ]] || continue
       is_parked_dir "$dir" || park_native_dir "$dir" || is_node_dir "$dir" || continue
-      real=$(realpath -e "$dir" 2>/dev/null || true)
-      [[ "$real" == "$dir" ]] || continue
       hide_flag=0
       [[ -n "${hidden[$name]+x}" ]] && hide_flag=1
       if [[ -n "${seen[$name]+x}" ]]; then
         holder=${holder_of[$name]:-}
         path_ok "$holder" || holder=""
-        printf '%s\t%s\t0\t0\t%s\t0\t%s\n' "$name" "$real" "$hide_flag" "$holder"
+        printf '%s\t%s\t0\t0\t%s\t0\t%s\n' "$name" "$dir" "$hide_flag" "$holder" 2>/dev/null || break
       else
         seen["$name"]=1
-        holder_of["$name"]=$real
-        printf '%s\t%s\t0\t0\t%s\t1\t\n' "$name" "$real" "$hide_flag"
+        holder_of["$name"]=$dir
+        printf '%s\t%s\t0\t0\t%s\t1\t\n' "$name" "$dir" "$hide_flag" 2>/dev/null || break
       fi
       count=$((count + 1))
     done < <(find "$root_real" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort)
@@ -431,7 +720,7 @@ each_site() {
   local name dir linked missing hidden holds holder
   while IFS=$'\t' read -r name dir linked missing hidden holds holder; do
     [[ "$holds" == "1" ]] || continue
-    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$dir" "$linked" "$missing" "$hidden"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$dir" "$linked" "$missing" "$hidden" 2>/dev/null || break
   done < <(scan_site_rows)
 }
 
@@ -478,19 +767,32 @@ explain_site() {
 }
 
 
-park_label() {
-  local dir="$1" parent root root_real label
-  parent=$(dirname "$dir")
-  while IFS= read -r root; do
+load_park_label_map() {
+  local root root_real label
+  [[ "$PARK_LABEL_READY" == 1 ]] && return 0
+  PARK_LABEL_BY_PARENT=()
+  cache_park_roots
+  for root in "${YARD_PARK_ROOT_CACHE[@]}"; do
     [[ -n "$root" && -d "$root" ]] || continue
     root_real=$(realpath -e "$root" 2>/dev/null || true)
-    [[ "$parent" == "$root_real" ]] || continue
-    label=$(basename "$root_real")
+    [[ -n "$root_real" ]] || continue
+    [[ -z "${PARK_LABEL_BY_PARENT[$root_real]+x}" ]] || continue
+    label=${root_real##*/}
     [[ "$label" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || label="park"
-    printf '%s\n' "$label"
-    return 0
-  done < <(park_roots)
-  return 1
+    PARK_LABEL_BY_PARENT["$root_real"]=$label
+  done
+  PARK_LABEL_READY=1
+}
+
+
+park_label() {
+  local dir="$1" parent
+  PARK_LABEL=""
+  load_park_label_map
+  parent=${dir%/*}
+  [[ -n "$parent" && -n "${PARK_LABEL_BY_PARENT[$parent]+x}" ]] || return 1
+  PARK_LABEL=${PARK_LABEL_BY_PARENT[$parent]}
+  printf '%s\n' "$PARK_LABEL"
 }
 
 
@@ -544,6 +846,7 @@ load_site_pins() {
 # A concrete version such as 18.20.0 or v18.20.0. Words such as lts are ignored.
 read_plain_version_file() {
   local file="$1" line
+  PLAIN_VERSION=""
   [[ -f "$file" && ! -L "$file" ]] || return 0
   IFS= read -r line < "$file" || true
   line=${line//$'\r'/}
@@ -553,6 +856,7 @@ read_plain_version_file() {
   line=${line#V}
   line=${line%%[[:space:]]*}
   [[ "$line" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || return 0
+  PLAIN_VERSION=$line
   printf '%s' "$line"
 }
 
@@ -572,6 +876,7 @@ tool_version_name() {
 
 read_tool_versions() {
   local file="$1" want="$2" line name rest ver mapped count=0
+  TOOL_VERSION=""
   [[ -f "$file" && ! -L "$file" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
     count=$((count + 1))
@@ -588,6 +893,7 @@ read_tool_versions() {
     mapped=$(tool_version_name "$name" || true)
     [[ "$mapped" == "$want" ]] || continue
     [[ "$ver" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || continue
+    TOOL_VERSION=$ver
     printf '%s' "$ver"
     return 0
   done < "$file"
@@ -596,40 +902,60 @@ read_tool_versions() {
 
 start_tool_for() {
   local dir="$1" kind=""
-  kind=$(dev_kind "$dir" || true)
+  START_TOOL=""
+  if (($# >= 2)); then
+    kind="$2"
+  else
+    dev_kind "$dir" >/dev/null || true
+    kind=${DEV_KIND:-}
+  fi
   case "$kind" in
-    ts) printf '%s\n' node; return 0 ;;
-    go|gonative) printf '%s\n' go; return 0 ;;
-    rust|rustnative) printf '%s\n' rust; return 0 ;;
+    ts) START_TOOL=node; printf '%s\n' node; return 0 ;;
+    go|gonative) START_TOOL=go; printf '%s\n' go; return 0 ;;
+    rust|rustnative) START_TOOL=rust; printf '%s\n' rust; return 0 ;;
   esac
-  if [[ -n "$(site_public "$dir" || true)" ]]; then
+  if site_public "$dir" >/dev/null; then
+    START_TOOL=php
     printf '%s\n' php
     return 0
   fi
   read_site_lang "$dir"
+  START_TOOL=${SITE_LANG:-php}
 }
 
 
 # tool, version, file. Node reads .nvmrc, then .node-version, then .tool-versions.
 read_runtime_ask() {
   local dir="$1" tool="" ver=""
-  tool=$(start_tool_for "$dir" || true)
+  ASK_LINE=""
+  if (($# >= 2)); then
+    tool="$2"
+  else
+    start_tool_for "$dir" >/dev/null || true
+    tool=${START_TOOL:-}
+  fi
   token_ok "$tool" || return 0
   if [[ "$tool" == "node" ]]; then
-    ver=$(read_plain_version_file "$dir/.nvmrc")
+    read_plain_version_file "$dir/.nvmrc" >/dev/null || true
+    ver=${PLAIN_VERSION:-}
     if [[ -n "$ver" ]]; then
-      printf '%s\t%s\tnvmrc\n' "$tool" "$ver"
+      ASK_LINE="${tool}"$'\t'"${ver}"$'\t'"nvmrc"
+      printf '%s\n' "$ASK_LINE"
       return 0
     fi
-    ver=$(read_plain_version_file "$dir/.node-version")
+    read_plain_version_file "$dir/.node-version" >/dev/null || true
+    ver=${PLAIN_VERSION:-}
     if [[ -n "$ver" ]]; then
-      printf '%s\t%s\tnode-version\n' "$tool" "$ver"
+      ASK_LINE="${tool}"$'\t'"${ver}"$'\t'"node-version"
+      printf '%s\n' "$ASK_LINE"
       return 0
     fi
   fi
-  ver=$(read_tool_versions "$dir/.tool-versions" "$tool")
+  read_tool_versions "$dir/.tool-versions" "$tool" >/dev/null || true
+  ver=${TOOL_VERSION:-}
   if [[ -n "$ver" ]]; then
-    printf '%s\t%s\ttool-versions\n' "$tool" "$ver"
+    ASK_LINE="${tool}"$'\t'"${ver}"$'\t'"tool-versions"
+    printf '%s\n' "$ASK_LINE"
   fi
 }
 
@@ -656,27 +982,44 @@ version_satisfies() {
 }
 
 
-runtime_installed() {
-  local tool="$1" want="$2" have="" mise_name=""
+load_mise_version_index() {
+  local tool ver
+  [[ "${MISE_VERSION_INDEX_READY:-0}" == 1 ]] && return 0
+  declare -gA MISE_VERSION_INDEX=()
+  MISE_VERSION_INDEX_READY=1
   load_mise_ls
-  case "$tool" in
-    php) have=$(system_version php || true) ;;
-    node) have=$(system_version node || true) ;;
-    go) have=$(system_version go || true) ;;
-    rust) have=$(system_version rustc || true) ;;
-    *) return 1 ;;
-  esac
-  version_satisfies "$want" "$have" && return 0
-  mise_name=$(mise_id "$tool" || true)
-  [[ -n "$mise_name" ]] || return 1
   local json="${MISE_LS_JSON:-}"
   [[ -n "$json" ]] || json='{}'
-  while IFS= read -r have; do
+  while IFS=$'\t' read -r tool ver || [[ -n "${tool:-}" ]]; do
+    [[ "$ver" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || continue
+    MISE_VERSION_INDEX["$tool"]+="$ver"$'\n'
+  done < <(jq -r '
+    to_entries[]
+    | .key as $tool
+    | (.value // [])[]?
+    | select(.installed == true)
+    | [$tool, (.version // "")]
+    | @tsv
+  ' <<<"$json")
+}
+
+
+runtime_installed() {
+  local tool="$1" want="$2" have="" bin_name="$1" listed=""
+  load_mise_version_index
+  case "$tool" in
+    php|node|go|rust) ;;
+    *) return 1 ;;
+  esac
+  [[ "$tool" == rust ]] && bin_name=rustc
+  system_version "$bin_name" >/dev/null
+  have=${SYSTEM_VERSION_CACHE[$bin_name]:-}
+  version_satisfies "$want" "$have" && return 0
+  listed=${MISE_VERSION_INDEX[$tool]:-}
+  while IFS= read -r have || [[ -n "${have:-}" ]]; do
     [[ -n "$have" ]] || continue
     version_satisfies "$want" "$have" && return 0
-  done < <(jq -r --arg tool "$mise_name" '
-    .[$tool] // [] | .[] | select(.installed == true) | .version // empty
-  ' <<<"$json")
+  done <<< "$listed"
   return 1
 }
 
@@ -724,7 +1067,8 @@ block_missing_runtime() {
 
 
 constraint_ok() {
-  printf '%s' "$1" | grep -Eq '^[0-9.^| >=<~*xX-]{1,40}$'
+  local re='^[0-9.^| >=<~*xX-]{1,40}$'
+  [[ "$1" =~ $re ]]
 }
 
 
@@ -734,7 +1078,8 @@ package_ok() {
 
 
 setup_scan() {
-  local dir="$1" pkg="" build=""
+  local dir="$1" pkg="" build="" build_present=""
+  if (($# >= 2)); then build_present="$2"; fi
   setup_composer=""
   setup_package=""
   setup_missing=0
@@ -769,8 +1114,11 @@ setup_scan() {
     if [[ ! -d "$dir/node_modules" || -L "$dir/node_modules" ]]; then
       setup_npm="npm install"
     fi
-    build=$(jq -r 'if ((.scripts.build // null) | type) == "string" and .scripts.build != "" then .scripts.build else empty end' "$dir/package.json" 2>/dev/null || true)
-    if [[ -n "$build" && -f "$dir/public/index.php" && ! -L "$dir/public/index.php" ]]; then
+    if (($# < 2)); then
+      build=$(jq -r 'if ((.scripts.build // null) | type) == "string" and .scripts.build != "" then .scripts.build else empty end' "$dir/package.json" 2>/dev/null || true)
+      [[ -n "$build" ]] && build_present=true
+    fi
+    if [[ "$build_present" == true && -f "$dir/public/index.php" && ! -L "$dir/public/index.php" ]]; then
       if { [[ ! -f "$dir/public/build/manifest.json" ]] || [[ -L "$dir/public/build/manifest.json" ]]; } \
         && { [[ ! -f "$dir/public/hot" ]] || [[ -L "$dir/public/hot" ]]; }; then
         setup_build="npm run build"
@@ -938,6 +1286,157 @@ holder_dir() {
 }
 
 
+load_catalog_tools() {
+  local row tool
+  [[ "$CATALOG_TOOLS_READY" == 1 ]] && return 0
+  CATALOG_TOOL_IDS=()
+  while IFS= read -r row; do
+    tool=${row%%|*}
+    token_ok "$tool" || continue
+    case "$tool" in
+      vue|react) continue ;;
+    esac
+    CATALOG_TOOL_IDS+=("$tool")
+  done < <(catalog_rows)
+  CATALOG_TOOLS_READY=1
+}
+
+
+load_alias_index() {
+  local a_site a_name held
+  [[ "$ALIAS_INDEX_READY" == 1 ]] && return 0
+  ALIAS_INDEX=()
+  while IFS=$'\t' read -r a_site a_name || [[ -n "${a_site:-}" ]]; do
+    name_ok "$a_site" || continue
+    name_ok "$a_name" || continue
+    held=""
+    if [[ -n "${holder_dirs[$a_name]+x}" ]]; then
+      held=${holder_dirs[$a_name]}
+      path_ok "$held" || held=""
+    fi
+    ALIAS_INDEX["$a_site"]+="${a_name}"$'\t'"${held}"$'\n'
+  done < <(read_aliases)
+  ALIAS_INDEX_READY=1
+}
+
+
+alias_json_for() {
+  local site="$1" lines="" a_name held first=1
+  local re='^\[(\{"name":"[A-Za-z0-9._-]+","heldBy":"[A-Za-z0-9._+/-]*"\}(,\{"name":"[A-Za-z0-9._-]+","heldBy":"[A-Za-z0-9._+/-]*"\})*)?\]$'
+  ALIAS_JSON='[]'
+  name_ok "$site" || return 0
+  lines=${ALIAS_INDEX[$site]:-}
+  [[ -n "$lines" ]] || return 0
+  ALIAS_JSON='['
+  while IFS=$'\t' read -r a_name held || [[ -n "${a_name:-}" ]]; do
+    [[ -n "$a_name" ]] || continue
+    name_ok "$a_name" || continue
+    [[ -z "$held" ]] || path_ok "$held" || continue
+    [[ "$first" == 1 ]] || ALIAS_JSON+=','
+    first=0
+    ALIAS_JSON+="{\"name\":\"${a_name}\",\"heldBy\":\"${held}\"}"
+  done <<< "$lines"
+  ALIAS_JSON+=']'
+  [[ "$ALIAS_JSON" =~ $re ]] || ALIAS_JSON='[]'
+}
+
+
+# The caller is cmd_sites. Bash functions see that function's locals, so this
+# reads the loop variables directly. A field that is not in the safe charset
+# falls back to jq, which escapes it.
+append_site_object() {
+  local tools_json='[' t_id t_ver t_from t_first=1 field
+  local holds_json=false linked_json=false hidden_json=false missing_json=false
+  local re_park='^[A-Za-z0-9._-]{1,32}$'
+  local re_folder='^[A-Za-z0-9._-]{1,80}$'
+  local re_alias='^\[(\{"name":"[A-Za-z0-9._-]+","heldBy":"[A-Za-z0-9._+/-]*"\}(,\{"name":"[A-Za-z0-9._-]+","heldBy":"[A-Za-z0-9._+/-]*"\})*)?\]$'
+  local re_stack='^\[(\{"id":"[a-z]+"(,"version":"[0-9A-Za-z.^~=@+-]*","from":"(lock|ask)")?\}(,\{"id":"[a-z]+"(,"version":"[0-9A-Za-z.^~=@+-]*","from":"(lock|ask)")?\})*)?\]$'
+  name_ok "$name" || return 1
+  name_ok "$select_key" || return 1
+  [[ -z "$held_by" ]] || path_ok "$held_by" || return 1
+  [[ -z "$park_name" || "$park_name" =~ $re_park ]] || return 1
+  [[ -z "$folder" || "$folder" =~ $re_folder ]] || return 1
+  [[ -z "$show_path" ]] || path_ok "$show_path" || return 1
+  [[ -z "$php_wants" ]] || constraint_ok "$php_wants" || return 1
+  [[ -z "$node_wants" ]] || constraint_ok "$node_wants" || return 1
+  [[ -z "$php_serving" ]] || version_ok "$php_serving" || return 1
+  [[ -z "$nvmrc" || "$nvmrc" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || return 1
+  [[ -z "$ask_tool" ]] || token_ok "$ask_tool" || return 1
+  [[ -z "$ask_ver" || "$ask_ver" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || return 1
+  case "$ask_file" in
+    ""|nvmrc|node-version|tool-versions|pin) ;;
+    *) return 1 ;;
+  esac
+  case "$lang" in
+    php|node|go|rust) ;;
+    *) return 1 ;;
+  esac
+  [[ -z "$rust_wants" ]] || version_ok "$rust_wants" || return 1
+  case "$setup_composer" in
+    ""|"composer install") ;;
+    *) return 1 ;;
+  esac
+  [[ -z "$setup_package" ]] || package_ok "$setup_package" || return 1
+  case "$setup_npm" in
+    ""|"npm install") ;;
+    *) return 1 ;;
+  esac
+  case "$setup_build" in
+    ""|"npm run build") ;;
+    *) return 1 ;;
+  esac
+  case "$setup_db_driver" in
+    ""|postgresql|mysql|mariadb|sqlite) ;;
+    *) return 1 ;;
+  esac
+  case "$dev_kind_id" in
+    ""|ts|go|gonative|rust|rustnative) ;;
+    *) return 1 ;;
+  esac
+  case "$ask_installed" in true|false) ;; *) return 1 ;; esac
+  case "$setup_db_configured" in true|false) ;; *) return 1 ;; esac
+  case "$setup_db_local" in true|false) ;; *) return 1 ;; esac
+  case "$setup_db_port_open" in true|false) ;; *) return 1 ;; esac
+  case "$favorite" in true|false) ;; *) return 1 ;; esac
+  case "$has_artisan" in true|false) ;; *) return 1 ;; esac
+  case "$has_front" in true|false) ;; *) return 1 ;; esac
+  case "$has_dev" in true|false) ;; *) return 1 ;; esac
+  case "$dev_owned" in true|false) ;; *) return 1 ;; esac
+  case "$dev_wildcard" in true|false) ;; *) return 1 ;; esac
+  [[ "$setup_missing" =~ ^[0-9]+$ ]] || return 1
+  [[ "$setup_db_port" =~ ^[0-9]+$ ]] || return 1
+  [[ "$dev_port" =~ ^[0-9]+$ ]] || return 1
+  [[ "$serve_port" =~ ^[0-9]+$ ]] || return 1
+  [[ "$alias_json" =~ $re_alias ]] || return 1
+  [[ "$stack_json" =~ $re_stack ]] || return 1
+  for field in "$name" "$select_key" "$held_by" "$park_name" "$folder" "$show_path" "$php_wants" "$node_wants" "$php_serving" "$nvmrc" "$ask_tool" "$ask_ver" "$ask_file" "$lang" "$rust_wants" "$setup_composer" "$setup_package" "$setup_npm" "$setup_build" "$setup_db_driver" "$dev_kind_id"; do
+    [[ "$field" != *$'\n'* && "$field" != *\"* && "$field" != *\\* && "$field" != *$'\t'* ]] || return 1
+  done
+  while IFS=$'\t' read -r t_id t_ver t_from || [[ -n "${t_id:-}" ]]; do
+    [[ -n "$t_id" ]] || continue
+    token_ok "$t_id" || return 1
+    [[ -z "$t_ver" ]] || version_ok "$t_ver" || return 1
+    case "$t_from" in
+      project|global|system|none) ;;
+      *) return 1 ;;
+    esac
+    [[ "$t_first" == 1 ]] || tools_json+=','
+    t_first=0
+    tools_json+="{\"id\":\"${t_id}\",\"version\":\"${t_ver}\",\"from\":\"${t_from}\"}"
+  done <<< "$tool_lines"
+  if [[ "$t_first" == 1 ]]; then
+    tools_json='[]'
+  else
+    tools_json+=']'
+  fi
+  [[ "$holds" == "1" ]] && holds_json=true
+  [[ "$linked" == "1" ]] && linked_json=true
+  [[ "$hidden" == "1" ]] && hidden_json=true
+  [[ "$missing" == "1" ]] && missing_json=true
+  obj="{\"name\":\"${name}\",\"select\":\"${select_key}\",\"holds\":${holds_json},\"heldBy\":\"${held_by}\",\"aliases\":${alias_json},\"park\":\"${park_name}\",\"phpWants\":\"${php_wants}\",\"nodeWants\":\"${node_wants}\",\"phpServing\":\"${php_serving}\",\"nvmrc\":\"${nvmrc}\",\"askTool\":\"${ask_tool}\",\"askVersion\":\"${ask_ver}\",\"askFile\":\"${ask_file}\",\"askInstalled\":${ask_installed},\"lang\":\"${lang}\",\"rustWants\":\"${rust_wants}\",\"stack\":${stack_json},\"setupComposer\":\"${setup_composer}\",\"setupPackage\":\"${setup_package}\",\"setupMissing\":${setup_missing},\"setupNpm\":\"${setup_npm}\",\"setupBuild\":\"${setup_build}\",\"dbDriver\":\"${setup_db_driver}\",\"dbConfigured\":${setup_db_configured},\"dbLocal\":${setup_db_local},\"dbPort\":${setup_db_port},\"dbPortOpen\":${setup_db_port_open},\"tools\":${tools_json},\"favorite\":${favorite},\"hasArtisan\":${has_artisan},\"hasFront\":${has_front},\"hasDev\":${has_dev},\"devPort\":${dev_port},\"devOwned\":${dev_owned},\"devKind\":\"${dev_kind_id}\",\"devWildcard\":${dev_wildcard},\"port\":${serve_port},\"path\":\"${show_path}\",\"folder\":\"${folder}\",\"linked\":${linked_json},\"hidden\":${hidden_json},\"missing\":${missing_json}}"
+}
+
+
 json_aliases_for() {
   local site="$1" lines="" a_site a_name held
   name_ok "$site" || { printf '%s' '[]'; return 0; }
@@ -962,9 +1461,9 @@ json_aliases_for() {
 
 cmd_sites() {
   [[ $# -eq 0 ]] || die "sites takes no arguments"
-  local root root_real dir name mise="" current_out line tool version pin from
-  local php_wants="" node_wants="" php_serving="" nvmrc="" tools_json obj count=0
-  local setup_composer="" setup_package="" setup_missing=0 setup_npm="" setup_build=""
+  local root root_real dir name mise="" current_out line tool version pin from site_rows=""
+  local php_wants="" node_wants="" php_serving="" nvmrc="" obj count=0 package_file=""
+  local setup_composer="" setup_package="" setup_missing=0 setup_npm="" setup_build="" package_build="false"
   local setup_db_driver="" setup_db_configured=false setup_db_local=false setup_db_port=0 setup_db_port_open=false
   local state fav_name park_name serve_port favorite has_artisan has_front has_dev dev_port dev_owned fav_count=0
   local dev_kind_id="" dev_wildcard=false
@@ -980,7 +1479,14 @@ cmd_sites() {
   local -A holder_dirs=()
   local -A used_select=()
   mise=$(mise_bin)
-  state=$(state_path || true)
+  cache_park_roots
+  state_path >/dev/null || true
+  state=${STATE_PATH_VALUE:-}
+  cache_package_metadata_for_projects
+  site_rows=$(scan_site_rows)
+  cache_project_stacks "$site_rows"
+  load_park_label_map
+  load_catalog_tools
   if [[ -n "$state" && -f "$state/favorites" ]]; then
     while IFS= read -r fav_name || [[ -n "$fav_name" ]]; do
       name_ok "$fav_name" || continue
@@ -990,11 +1496,15 @@ cmd_sites() {
     done < <(head -n 40 "$state/favorites")
   fi
   # Built in this shell so $(serving_port) inherits the map instead of scanning once per app.
-  build_port_map || true
-  sys_php=$(system_version php || true)
-  sys_node=$(system_version node || true)
-  sys_go=$(system_version go || true)
-  sys_rust=$(system_version rustc || true)
+  build_port_map "$site_rows" || true
+  system_version php >/dev/null || true
+  sys_php=${SYSTEM_VERSION_CACHE[php]:-}
+  system_version node >/dev/null || true
+  sys_node=${SYSTEM_VERSION_CACHE[node]:-}
+  system_version go >/dev/null || true
+  sys_go=${SYSTEM_VERSION_CACHE[go]:-}
+  system_version rustc >/dev/null || true
+  sys_rust=${SYSTEM_VERSION_CACHE[rustc]:-}
   if [[ -n "$mise" ]]; then
     global_current=$("$mise" current 2>/dev/null || true)
   fi
@@ -1005,7 +1515,8 @@ cmd_sites() {
     if path_ok "$row_dir"; then
       holder_dirs["$row_name"]=$row_dir
     fi
-  done < <(scan_site_rows)
+  done <<< "$site_rows"
+  load_alias_index
   while IFS=$'\t' read -r name dir linked missing hidden holds holder; do
     (( count >= 40 )) && break
     name_ok "$name" || continue
@@ -1029,7 +1540,8 @@ cmd_sites() {
     used_select["$select_key"]=1
     alias_json="[]"
     if [[ "$holds" == "1" ]]; then
-      alias_json=$(json_aliases_for "$name")
+      alias_json_for "$name"
+      alias_json=${ALIAS_JSON:-[]}
       [[ "$alias_json" == \[*\] ]] || alias_json="[]"
     fi
     php_wants=""
@@ -1052,7 +1564,9 @@ cmd_sites() {
     setup_db_local=false
     setup_db_port=0
     setup_db_port_open=false
-    tools_json="[]"
+    php_wants=""
+    node_wants=""
+    package_build=false
     has_artisan=false
     has_front=false
     has_dev=false
@@ -1064,27 +1578,37 @@ cmd_sites() {
     folder=""
     show_path=""
     if [[ "$missing" == "0" && -n "$dir" ]]; then
-      setup_scan "$dir"
+      package_file="$dir/package.json"
+      read_stack "$dir" || true
+      package_build=${YARD_PACKAGE_BUILD_CACHE[$package_file]:-false}
+      node_wants=${YARD_PACKAGE_NODE_CACHE[$package_file]:-}
+      constraint_ok "$node_wants" || node_wants=""
+      setup_scan "$dir" "$package_build"
       php_wants=""
-      if [[ -f "$dir/composer.json" ]]; then
+      if [[ "${YARD_PHP_SEEN[$dir]:-}" == 1 ]]; then
+        php_wants=${YARD_PHP_WANTS[$dir]:-}
+      elif [[ -f "$dir/composer.json" ]]; then
         php_wants=$(jq -r '.require.php // empty' "$dir/composer.json" 2>/dev/null || true)
-        constraint_ok "$php_wants" || php_wants=""
       fi
-      node_wants=""
-      if [[ -f "$dir/package.json" && ! -L "$dir/package.json" ]]; then
-        node_wants=$(jq -r '.engines.node // empty' "$dir/package.json" 2>/dev/null || true)
-        constraint_ok "$node_wants" || node_wants=""
+      if [[ -z "$php_wants" && -L "$dir/composer.json" ]]; then
+        php_wants=$(jq -r '.require.php // empty' "$dir/composer.json" 2>/dev/null || true)
       fi
-      nvmrc=$(read_plain_version_file "$dir/.nvmrc")
-      lang=$(read_site_lang "$dir")
+      constraint_ok "$php_wants" || php_wants=""
+      read_plain_version_file "$dir/.nvmrc" >/dev/null || true
+      nvmrc=${PLAIN_VERSION:-}
+      read_site_lang "$dir" >/dev/null || true
+      lang=${SITE_LANG:-php}
       case "$lang" in
         php|node|go|rust) ;;
         *) lang="php" ;;
       esac
+      dev_kind "$dir" >/dev/null || true
+      dev_kind_id=${DEV_KIND:-}
       database_scan "$dir" "$lang"
-      rust_wants=$(read_rust_wants "$dir")
+      read_rust_wants "$dir" >/dev/null || true
+      rust_wants=${RUST_WANTS:-}
       version_ok "$rust_wants" || rust_wants=""
-      stack_json=$(read_stack "$dir" || true)
+      stack_json=${SITE_STACK_JSON:-[]}
       [[ "$stack_json" == \[*\] ]] || stack_json="[]"
       load_site_pins "$dir"
       current_out=""
@@ -1104,11 +1628,8 @@ cmd_sites() {
         current_ver["$ctool"]=$cver
       done <<< "$current_out"
       tool_lines=""
-      while IFS='|' read -r tool _ _ _; do
+      for tool in "${CATALOG_TOOL_IDS[@]}"; do
         token_ok "$tool" || continue
-        case "$tool" in
-          vue|react) continue ;;
-        esac
         pin=""
         if [[ -n "${SITE_PINS[$tool]+x}" ]]; then
           pin=${SITE_PINS[$tool]}
@@ -1140,17 +1661,9 @@ cmd_sites() {
         fi
         [[ "$version" != *$'\t'* && "$version" != *$'\n'* ]] || version=""
         tool_lines+="${tool}"$'\t'"${version}"$'\t'"${from}"$'\n'
-      done < <(catalog_rows)
-      if [[ -n "$tool_lines" ]]; then
-        tools_json=$(printf '%s' "$tool_lines" | jq -Rsc '
-          split("\n")
-          | map(select(length > 0) | split("\t") | {id: .[0], version: (.[1] // ""), from: (.[2] // "none")})
-        ')
-      else
-        tools_json="[]"
-      fi
-      [[ "$tools_json" == \[*\] ]] || tools_json="[]"
-      start_tool=$(start_tool_for "$dir" || true)
+      done
+      start_tool_for "$dir" "$dev_kind_id" >/dev/null || true
+      start_tool=${START_TOOL:-}
       if token_ok "$start_tool"; then
         ask_pin=${SITE_PINS[$start_tool]:-}
         if [[ -n "$ask_pin" ]] && ! runtime_installed "$start_tool" "$ask_pin"; then
@@ -1163,7 +1676,8 @@ cmd_sites() {
         fi
       fi
       if [[ -z "$ask_file" ]]; then
-        ask_line=$(read_runtime_ask "$dir" || true)
+        read_runtime_ask "$dir" "$start_tool" >/dev/null || true
+        ask_line=${ASK_LINE:-}
         if [[ -n "$ask_line" ]]; then
           IFS=$'\t' read -r ask_tool ask_ver ask_file <<<"$ask_line"
           if runtime_installed "$ask_tool" "$ask_ver"; then
@@ -1183,16 +1697,16 @@ cmd_sites() {
         ask_file=""
         ask_installed=true
       fi
+      park_label "$dir" >/dev/null || true
+      park_name=${PARK_LABEL:-}
       if [[ "$linked" == "1" ]]; then
-        park_name=$(park_label "$dir" || true)
         if [[ -n "$park_name" ]]; then
-          folder=$(basename "$dir")
+          folder=${dir##*/}
           [[ "$folder" =~ ^[A-Za-z0-9._-]{1,80}$ ]] || folder=""
         else
           show_path="$dir"
         fi
       else
-        park_name=$(park_label "$dir" || true)
         [[ -n "$park_name" ]] || park_name="park"
       fi
     fi
@@ -1200,11 +1714,13 @@ cmd_sites() {
     [[ -n "${favs[$name]+x}" ]] && favorite=true
     if [[ "$missing" == "0" && -n "$dir" ]]; then
       [[ -f "$dir/artisan" ]] && has_artisan=true
-      [[ -n "$(site_public "$dir" || true)" ]] && has_front=true
-      dev_kind_id=$(dev_kind "$dir" || true)
+      if [[ -d "$dir/public" && ! -L "$dir/public" && -f "$dir/public/index.php" && ! -L "$dir/public/index.php" ]]; then
+        site_public "$dir" >/dev/null && has_front=true
+      fi
       if [[ -n "$dev_kind_id" ]]; then
         has_dev=true
-        heard=$(rust_listen_port "$dir" || true)
+        rust_listen_port "$dir" >/dev/null || true
+        heard=${RUST_PORT:-}
         if port_number_ok "$heard"; then
           dev_port=$heard
         fi
@@ -1216,16 +1732,21 @@ cmd_sites() {
         fi
       fi
     fi
+    serve_port=0
+    php_serving=""
     if [[ "$holds" == "1" ]]; then
-      serve_port=$(serving_port "$name")
-      [[ "$serve_port" =~ ^[0-9]+$ ]] || serve_port=0
-      php_serving=$(serving_php "$name")
-      version_ok "$php_serving" || php_serving=""
+      if [[ "${PORT_MAP_READY:-0}" != 1 || "${PORT_ASSIGNED[$name]:-}" =~ ^81[0-9][0-9]$ ]]; then
+        serving_port "$name" >/dev/null || true
+        serve_port=${SERVING_PORT:-0}
+        [[ "$serve_port" =~ ^[0-9]+$ ]] || serve_port=0
+        serving_php "$name" >/dev/null || true
+        php_serving=${SERVING_PHP:-}
+        version_ok "$php_serving" || php_serving=""
+      fi
     else
-      serve_port=0
-      php_serving=""
       dev_owned=false
     fi
+    if ! append_site_object; then
       obj=$(jq -cn \
         --arg name "$name" \
         --arg park "$park_name" \
@@ -1250,7 +1771,7 @@ cmd_sites() {
          --argjson dbLocal "$([[ $setup_db_local == true ]] && echo true || echo false)" \
          --argjson dbPort "$setup_db_port" \
          --argjson dbPortOpen "$([[ $setup_db_port_open == true ]] && echo true || echo false)" \
-        --argjson tools "$tools_json" \
+        --arg toolsRaw "$tool_lines" \
         --argjson favorite "$([[ $favorite == true ]] && echo true || echo false)" \
         --argjson hasArtisan "$([[ $has_artisan == true ]] && echo true || echo false)" \
         --argjson hasFront "$([[ $has_front == true ]] && echo true || echo false)" \
@@ -1269,18 +1790,17 @@ cmd_sites() {
         --argjson holds "$([[ $holds == "1" ]] && echo true || echo false)" \
         --arg heldBy "$held_by" \
         --argjson aliases "$alias_json" \
-         '{name:$name, select:$select, holds:$holds, heldBy:$heldBy, aliases:$aliases, park:$park, phpWants:$phpWants, nodeWants:$nodeWants, phpServing:$phpServing, nvmrc:$nvmrc, askTool:$askTool, askVersion:$askVersion, askFile:$askFile, askInstalled:$askInstalled, lang:$lang, rustWants:$rustWants, stack:$stack, setupComposer:$setupComposer, setupPackage:$setupPackage, setupMissing:$setupMissing, setupNpm:$setupNpm, setupBuild:$setupBuild, dbDriver:$dbDriver, dbConfigured:$dbConfigured, dbLocal:$dbLocal, dbPort:$dbPort, dbPortOpen:$dbPortOpen, tools:$tools, favorite:$favorite, hasArtisan:$hasArtisan, hasFront:$hasFront, hasDev:$hasDev, devPort:$devPort, devOwned:$devOwned, devKind:$devKind, devWildcard:$devWildcard, port:$port, path:$path, folder:$folder, linked:$linked, hidden:$hidden, missing:$missing}')
+         '{name:$name, select:$select, holds:$holds, heldBy:$heldBy, aliases:$aliases, park:$park, phpWants:$phpWants, nodeWants:$nodeWants, phpServing:$phpServing, nvmrc:$nvmrc, askTool:$askTool, askVersion:$askVersion, askFile:$askFile, askInstalled:$askInstalled, lang:$lang, rustWants:$rustWants, stack:$stack, setupComposer:$setupComposer, setupPackage:$setupPackage, setupMissing:$setupMissing, setupNpm:$setupNpm, setupBuild:$setupBuild, dbDriver:$dbDriver, dbConfigured:$dbConfigured, dbLocal:$dbLocal, dbPort:$dbPort, dbPortOpen:$dbPortOpen, tools:($toolsRaw | split("\n") | map(select(length > 0) | split("\t") | {id:.[0], version:(.[1] // ""), from:(.[2] // "none")})), favorite:$favorite, hasArtisan:$hasArtisan, hasFront:$hasFront, hasDev:$hasDev, devPort:$devPort, devOwned:$devOwned, devKind:$devKind, devWildcard:$devWildcard, port:$port, path:$path, folder:$folder, linked:$linked, hidden:$hidden, missing:$missing}')
+    fi
     objects+=("$obj")
     count=$((count + 1))
-  done < <(scan_site_rows)
+  done <<< "$site_rows"
 
-  write_front_configs >/dev/null || true
+  if [[ -f /etc/yard/nginx.conf && ! -L /etc/yard/nginx.conf ]]; then
+    write_front_configs "$site_rows" >/dev/null || true
+  fi
 
-  local root_count=0 root_line=""
-  while IFS= read -r root_line; do
-    [[ -n "$root_line" ]] || continue
-    root_count=$((root_count + 1))
-  done < <(park_roots)
+  local root_count=${#YARD_PARK_ROOT_CACHE[@]}
 
   if (( ${#objects[@]} )); then
     printf '%s\n' "${objects[@]}" | jq -sc --argjson roots "$root_count" '{ok:true, sites:., roots:$roots}'

@@ -363,6 +363,11 @@ Item {
       spacing: Style.space(14)
 
       KeyHint { keys: "↑↓"; caption: card.phrases ? card.phrases.t("nav.move") : "" }
+      KeyHint {
+        visible: card.owner && card.owner.page === "apps"
+        keys: "←→"
+        caption: card.phrases ? card.phrases.t("nav.projects") : ""
+      }
       KeyHint { keys: "/"; caption: card.phrases ? card.phrases.t("nav.find") : "" }
       KeyHint { keys: "esc"; caption: card.phrases ? card.phrases.t("nav.close") : "" }
     }

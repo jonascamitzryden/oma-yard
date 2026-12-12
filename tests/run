@@ -1,0 +1,1236 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Isolated regression tests for Yard. All state, projects, and fixtures live in
+# a temporary directory. No network, administrator access, or real services.
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+yard="$repo/bin/yard"
+test_root=$(mktemp -d /tmp/yard-tests.XXXXXX)
+trap 'rm -rf -- "$test_root"' EXIT
+
+export HOME="$test_root/home"
+export XDG_CONFIG_HOME="$test_root/config"
+export XDG_STATE_HOME="$test_root/state"
+export YARD_STATE="$test_root/state/yard"
+export YARD_FAKE_LOG="$test_root/fake.log"
+export YARD_RELEASE_ROOT="$test_root/releases"
+unset YARD_PROJECTS YARD_MISE YARD_DOCKER YARD_SYSTEMCTL YARD_FRONT_LOG \
+  YARD_TERMINAL YARD_OPENER YARD_EDITOR YARD_BIN_ROOT YARD_DRY YARD_AGENT_LIVE
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/omarchy" "$XDG_STATE_HOME" "$YARD_RELEASE_ROOT"
+mkdir -p "$test_root/bin"
+cat > "$test_root/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod 755 "$test_root/bin/systemctl"
+PATH="$test_root/bin:$PATH"
+export PATH
+
+passed=0
+failed=0
+skipped=0
+ran=0
+LAST_ERROR=""
+declare -A GROUP_PASS=() GROUP_FAIL=() GROUP_SKIP=()
+declare -A GROUP_SLOW=(
+  [lifecycle]=1
+  [services]=1
+  [downloads]=1
+)
+
+pass() {
+  passed=$((passed + 1))
+  ran=$((ran + 1))
+  printf 'ok %d - %s\n' "$ran" "$1"
+}
+
+fail() {
+  failed=$((failed + 1))
+  ran=$((ran + 1))
+  printf 'not ok %d - %s\n' "$ran" "$1" >&2
+  if [[ -n "${2:-}" ]]; then printf '  %s\n' "$2" >&2; fi
+}
+
+assert_eq() {
+  [[ "$1" == "$2" ]]
+}
+
+assert_json() {
+  jq -e "$1" >/dev/null 2>&1 <<<"$2"
+}
+
+run_yard() {
+  "$yard" "$@"
+}
+
+expect_code() {
+  local expected="$1"; shift
+  local output status
+  set +e
+  output=$(run_yard "$@" 2>&1)
+  status=$?
+  set -e
+  if (( status != expected )); then
+    LAST_ERROR="expected exit $expected, got $status: $output"
+    return 1
+  fi
+  LAST_OUTPUT=$output
+}
+
+selected_group() {
+  local group="$1" item
+  [[ -z "${YARD_TEST_GROUPS:-}" ]] && return 0
+  IFS=',' read -r -a items <<<"${YARD_TEST_GROUPS}"
+  for item in "${items[@]}"; do
+    [[ "$item" == "$group" ]] && return 0
+  done
+  return 1
+}
+
+record_case() {
+  local group="$1" label="$2"
+  shift 2
+  LAST_ERROR=""
+  if ! selected_group "$group"; then
+    ran=$((ran + 1))
+    skipped=$((skipped + 1))
+    GROUP_SKIP[$group]=$((${GROUP_SKIP[$group]:-0} + 1))
+    printf 'ok %d - %s # skip group %s not selected\n' "$ran" "$label" "$group"
+    return
+  fi
+  rm -rf -- "$XDG_CONFIG_HOME/omarchy" "$XDG_CONFIG_HOME/systemd" "$XDG_CONFIG_HOME/NetworkManager" "$YARD_STATE" "$YARD_RELEASE_ROOT" || return 1
+  mkdir -p -- "$XDG_CONFIG_HOME/omarchy" "$YARD_STATE" "$YARD_RELEASE_ROOT" || return 1
+  : > "$YARD_FAKE_LOG"
+  if ( "$@" ); then
+    pass "$label"
+    GROUP_PASS[$group]=$((${GROUP_PASS[$group]:-0} + 1))
+  else
+    fail "$label" "${LAST_ERROR:-assertion failed}"
+    GROUP_FAIL[$group]=$((${GROUP_FAIL[$group]:-0} + 1))
+  fi
+}
+
+report_groups() {
+  local group slow note
+  printf '# groups:'
+  for group in shell cli discovery lifecycle services downloads updates security ai; do
+    slow=""
+    [[ "${GROUP_SLOW[$group]:-}" == 1 ]] && slow=" slow"
+    printf ' %s%s %d passed, %d failed, %d skipped;' \
+      "$group" "$slow" \
+      "${GROUP_PASS[$group]:-0}" "${GROUP_FAIL[$group]:-0}" "${GROUP_SKIP[$group]:-0}"
+  done
+  printf '\n'
+  if [[ -n "${YARD_TEST_GROUPS:-}" ]]; then
+    note="selected only ${YARD_TEST_GROUPS}. Release validation runs bash tests/run with YARD_TEST_GROUPS unset."
+  else
+    note="every group ran. Slow groups are lifecycle, services, and downloads."
+  fi
+  printf '# %s\n' "$note"
+}
+
+test_help() {
+  local result
+  result=$(run_yard --help)
+  [[ "$result" == *"Yard"* && "$result" == *"yard status"* ]]
+}
+
+test_cli_usage_contract() {
+  expect_code 2 status --unknown && assert_json '.ok == false and .error != ""' "$LAST_OUTPUT"
+}
+
+test_cli_text_output() {
+  local result
+  result=$(run_yard sites --text)
+  [[ "$result" == "No projects." ]]
+}
+
+test_public_cli_json_contracts() {
+  local command_name result
+  for command_name in status sites services runtimes logs; do
+    result=$(run_yard "$command_name" --json) || return 1
+    assert_json '.ok == true' "$result" || return 1
+    result=$(run_yard "$command_name" --text) || return 1
+    [[ -n "$result" && "$result" != \{* ]] || return 1
+  done
+}
+
+test_unknown_project_actions_fail_as_json() {
+  local command_name
+  for command_name in start stop browser; do
+    expect_code 1 "$command_name" missing-project --json || return 1
+    assert_json '.ok == false and .error != ""' "$LAST_OUTPUT" || return 1
+    expect_code 1 "$command_name" missing-project --text || return 1
+    [[ -n "$LAST_OUTPUT" && "$LAST_OUTPUT" != \{* ]] || return 1
+  done
+}
+
+test_settings_defaults() {
+  local result
+  result=$(run_yard settings get)
+  assert_json '.ok == true and .settings.updates.automatic == false and (.settings.projectRoots | length == 2) and .settings.ai.enabled == false and .settings.share.enabled == false' "$result"
+}
+
+test_legacy_settings_load_without_touching_user_data() {
+  local root="$test_root/legacy-projects" project="$test_root/legacy-projects/keep" result before
+  mkdir -p "$root" "$project/public" "$YARD_STATE/service-data/mysql"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf 'do not alter\n' > "$project/.env"
+  printf 'keep service data\n' > "$YARD_STATE/service-data/mysql/keep.sql"
+  before=$(sha256sum "$XDG_CONFIG_HOME/omarchy/yard.json" "$project/.env" "$YARD_STATE/service-data/mysql/keep.sql") || return 1
+  result=$(run_yard settings get) || return 1
+  assert_json '.ok == true and .settings.terminal == "system" and .settings.showCreateTerminal == true and .settings.updates.laravelCli == true and .settings.ai.enabled == false and .settings.share.enabled == false' "$result" || return 1
+  [[ "$before" == "$(sha256sum "$XDG_CONFIG_HOME/omarchy/yard.json" "$project/.env" "$YARD_STATE/service-data/mysql/keep.sql")" ]]
+}
+
+test_runtime_install_uses_mise_with_validated_version() {
+  local fake_mise="$test_root/bin/install-mise" result
+  local YARD_MISE="$test_root/bin/install-mise"
+  export YARD_MISE
+  cat > "$fake_mise" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> '$YARD_FAKE_LOG'
+EOF
+  chmod 755 "$fake_mise"
+  result=$(run_yard install php 8.3.12) || return 1
+  assert_json '.ok == true and .action == "install" and .id == "php" and .version == "8.3.12"' "$result" || return 1
+  grep -Fxq 'install php@8.3.12' "$YARD_FAKE_LOG"
+}
+
+test_settings_update_roundtrip() {
+  local result mode
+  result=$(run_yard settings updates-set yard false)
+  assert_json '.ok == true and .settings.updates.yard == false' "$result" || return 1
+  mode=$(stat -c '%a' "$XDG_CONFIG_HOME/omarchy/yard.json")
+  [[ "$mode" == 600 ]]
+}
+
+test_settings_reject_unknown_preference() {
+  expect_code 1 settings updates-set shell true && assert_json '.ok == false' "$LAST_OUTPUT"
+}
+
+test_terminal_preferences_round_trip() {
+  local result
+  printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":true,"runtimes":true,"mailpit":true}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard settings create-terminal-set false) || return 1
+  assert_json '.ok == true and .settings.showCreateTerminal == false and .settings.terminal == "system"' "$result" || return 1
+  result=$(run_yard settings create-terminal-set true) || return 1
+  assert_json '.ok == true and .settings.showCreateTerminal == true' "$result" || return 1
+  expect_code 1 settings terminal-set unsupported || return 1
+  assert_json '.ok == false and (.error | contains("unknown terminal"))' "$LAST_OUTPUT"
+}
+
+test_settings_reject_symlinked_root() {
+  local real="$test_root/real-root" link="$test_root/root-link"
+  mkdir -p "$real"
+  ln -s "$real" "$link"
+  expect_code 1 settings root-add "$link"
+}
+
+test_settings_root_changes_preserve_directories() {
+  local extra="$test_root/extra" result
+  mkdir -p "$extra"
+  result=$(run_yard settings root-add "$extra") || return 1
+  jq -e --arg extra "$extra" '.settings.projectRoots | index($extra) != null' >/dev/null <<<"$result" || return 1
+  result=$(run_yard settings root-default "$extra") || return 1
+  jq -e --arg extra "$extra" '.settings.defaultProjectRoot == $extra' >/dev/null <<<"$result" || return 1
+  result=$(run_yard settings root-remove "$extra") || return 1
+  jq -e --arg extra "$extra" '(.settings.projectRoots | index($extra)) == null' >/dev/null <<<"$result" || return 1
+  [[ -d "$extra" ]]
+}
+
+test_invalid_settings_do_not_get_overwritten() {
+  local file="$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '{invalid' > "$file"
+  expect_code 1 settings get || return 1
+  [[ "$(cat "$file")" == '{invalid' ]]
+}
+
+test_project_discovery() {
+  local root="$test_root/projects" app result outside="$test_root/external-linked"
+  mkdir -p "$root/demo" "$root/php-app/public" "$root/go-app" "$root/rust-app/src"
+  mkdir -p "$outside"
+  app="$root/demo"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":true,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{"name":"demo","scripts":{"dev":"vite"},"devDependencies":{"vite":"^6.0.0"}}' > "$app/package.json"
+  printf '%s\n' '{"require":{"laravel/framework":"^12.0"}}' > "$root/php-app/composer.json"
+  : > "$root/php-app/artisan"
+  : > "$root/php-app/public/index.php"
+  printf 'APP_KEY=super-secret-test-value\n' > "$root/php-app/.env"
+  printf 'module example.invalid/go-app\ngo 1.27\n' > "$root/go-app/go.mod"
+  printf 'package main\nfunc main() {}\n' > "$root/go-app/main.go"
+  printf '[package]\nname = "rust_app"\nversion = "0.1.0"\nedition = "2021"\n' > "$root/rust-app/Cargo.toml"
+  printf 'fn main() {}\n' > "$root/rust-app/src/main.rs"
+  printf '%s\n' '{"scripts":{"dev":"vite"},"dependencies":{"vite":"^6.0.0"}}' > "$outside/package.json"
+  ln -s "$outside" "$root/symlinked-app"
+  result=$(run_yard sites --json) || return 1
+  assert_json '.ok == true
+    and any(.sites[]; .name == "demo" and .hasDev == true and .devKind == "ts" and any(.stack[]; .id == "vite" and .version == "^6.0.0" and .from == "ask"))
+    and any(.sites[]; .name == "php-app" and .lang == "php" and .hasArtisan == true)
+    and any(.sites[]; .name == "go-app" and .devKind == "gonative")
+    and any(.sites[]; .name == "rust-app" and .devKind == "rustnative")
+    and (all(.sites[]; .name != "symlinked-app"))' "$result"
+  [[ "$result" != *"super-secret-test-value"* ]]
+}
+
+test_create_catalog_contract() {
+  local result
+  result=$(run_yard create-info) || return 1
+  assert_json '.ok == true and .action == "create-info" and (.kinds | length == 13) and ([.kinds[].id] | unique | length == 13) and any(.kinds[]; .id == "laravel" and (.requirements | index("php") != null)) and any(.kinds[]; .id == "typescript" and .needsCli == false) and any(.kinds[]; .id == "react" and .needsCli == true)' "$result"
+}
+
+test_create_rejects_bad_names_before_creating() {
+  local root="$test_root/create-safety" link="$test_root/create-safety-link"
+  mkdir -p "$root"
+  local YARD_PROJECTS="$root"
+  export YARD_PROJECTS
+  expect_code 1 create typescript ../escape || return 1
+  assert_json '.ok == false and (.error | contains("name"))' "$LAST_OUTPUT" || return 1
+  [[ ! -e "$test_root/escape" ]] || return 1
+  ln -s "$root" "$link"
+  YARD_PROJECTS="$link" expect_code 1 create typescript safe-name || return 1
+  [[ ! -e "$root/safe-name" ]]
+}
+
+test_all_template_installers_with_fake_tools() {
+  local root="$test_root/all-templates" fake_mise="$test_root/bin/mise" fake_cli="$test_root/bin/laravel" result kind name phase i
+  local YARD_DRY
+  local YARD_PROJECTS="$test_root/all-templates" YARD_MISE="$test_root/bin/mise" YARD_PHP="$test_root/bin/php-runtime" YARD_NODE="$test_root/bin/node-runtime" YARD_GO="$test_root/bin/go-runtime" YARD_RUSTC="$test_root/bin/rustc-runtime" YARD_COMPOSER="$test_root/bin/composer" YARD_LARAVEL="$test_root/bin/laravel"
+  export YARD_PROJECTS YARD_MISE YARD_PHP YARD_NODE YARD_GO YARD_RUSTC YARD_COMPOSER YARD_LARAVEL
+  mkdir -p "$root"
+  cat > "$YARD_PHP" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == -r ]]; then printf '%s\n' 8.3.0; else exit 0; fi
+EOF
+  cat > "$YARD_NODE" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' v22.1.0
+EOF
+  cat > "$YARD_GO" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 'go version go1.27.0 linux/amd64'
+EOF
+  cat > "$YARD_RUSTC" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 'rustc 1.99.0'
+EOF
+  cat > "$YARD_COMPOSER" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == create-project ]]; then
+  dir="$3"
+  mkdir -p "$dir/public"
+  printf '%s\n' '{"name":"fixture/framework"}' > "$dir/composer.json"
+  : > "$dir/artisan"
+  : > "$dir/public/index.php"
+fi
+exit 0
+EOF
+  cat > "$fake_cli" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == --version ]]; then printf '%s\n' 'Laravel CLI 1.2.3'; exit 0; fi
+name="$2"
+dir="$PWD/$name"
+mkdir -p "$dir/public" "$dir/src"
+if [[ " $* " == *" --go "* ]]; then
+  printf '%s\n' 'module fixture.invalid/go' 'go.laravel.com v1.0.0' > "$dir/go.mod"
+  printf '%s\n' '{"name":"fixture","scripts":{"dev":"vite"}}' > "$dir/package.json"
+  mkdir -p "$dir/node_modules"
+elif [[ " $* " == *" --rust "* ]]; then
+  printf '%s\n' '[package]' 'name = "fixture"' 'version = "0.1.0"' '[dependencies]' 'laravel-rust = "1.0"' > "$dir/Cargo.toml"
+  printf '%s\n' '{"name":"fixture","scripts":{"dev":"vite"}}' > "$dir/package.json"
+  mkdir -p "$dir/node_modules"
+else
+  printf '%s\n' '{"name":"fixture/app"}' > "$dir/composer.json"
+  : > "$dir/artisan"
+  : > "$dir/public/index.php"
+fi
+EOF
+  cat > "$test_root/bin/php" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat > "$test_root/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == create && "$2" == vite@latest ]]; then
+  dir="$PWD/$3"
+  mkdir -p "$dir"
+  printf '%s\n' '{"name":"fixture","scripts":{"dev":"vite"},"devDependencies":{"vite":"^6.0.0"}}' > "$dir/package.json"
+elif [[ "$1" == install ]]; then
+  mkdir -p "$PWD/node_modules"
+fi
+exit 0
+EOF
+  cat > "$test_root/bin/go" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == mod && "$2" == init ]]; then printf '%s\n' "module $3" 'go 1.27' > go.mod; fi
+exit 0
+EOF
+  cat > "$test_root/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == new ]]; then
+  dir="$2"
+  mkdir -p "$dir/src"
+  printf '%s\n' '[package]' 'name = "fixture"' 'version = "0.1.0"' > "$dir/Cargo.toml"
+fi
+exit 0
+EOF
+  cat > "$fake_mise" <<'EOF'
+#!/usr/bin/env bash
+dir="$PWD"
+if [[ "$1" == --cd ]]; then dir="$2"; shift 2; fi
+if [[ "$1" == exec ]]; then shift; [[ "$1" == -- ]] && shift; fi
+cd "$dir"
+exec "$@"
+EOF
+  chmod 755 "$YARD_PHP" "$YARD_NODE" "$YARD_GO" "$YARD_RUSTC" "$YARD_COMPOSER" "$fake_cli" "$test_root/bin/php" "$test_root/bin/npm" "$test_root/bin/go" "$test_root/bin/cargo" "$fake_mise"
+  PATH="$test_root/bin:$PATH"
+  export PATH
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","showCreateTerminal":false,"updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false,"laravelCli":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  while IFS='|' read -r kind name; do
+    result=$(run_yard create "$kind" "$name") || return 1
+    assert_json '.ok == true and .started == true' "$result" || return 1
+    phase=running
+    for ((i = 0; i < 50; i++)); do
+      result=$(run_yard create-status) || return 1
+      phase=$(jq -r '.phase' <<<"$result")
+      [[ "$phase" == done || "$phase" == failed ]] && break
+      sleep 0.1
+    done
+    assert_json '.ok == true and .phase == "done"' "$result" || return 1
+    case "$kind" in
+      typescript|react-app|vue-app|rust|go|rust-native|go-native)
+        YARD_DRY=1
+        export YARD_DRY
+        result=$(run_yard start "$name" --json) || return 1
+        assert_json '.ok == true and .action == "start" and .site != ""' "$result" || return 1
+        unset YARD_DRY
+        ;;
+    esac
+  done < <(run_yard create-info | jq -r '.kinds[] | [.id, ("fixture-" + .id)] | @tsv' | tr '\t' '|')
+}
+
+test_link_unlink_preserves_project() {
+  local root="$test_root/linked" project="$test_root/outside-project" result
+  mkdir -p "$root" "$project/public"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","showCreateTerminal":false,"updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{"name":"outside"}' > "$project/composer.json"
+  : > "$project/public/index.php"
+  result=$(run_yard link outside "$project") || return 1
+  assert_json '.ok == true and .linked == true' "$result" || return 1
+  result=$(run_yard unlink outside) || return 1
+  assert_json '.ok == true and .action == "unlink"' "$result" || return 1
+  [[ -f "$project/composer.json" && -f "$project/public/index.php" ]]
+}
+
+test_site_lookup_does_not_report_closed_pipe() {
+  local root="$test_root/lookup-root" err="$test_root/lookup.stderr" fake_mise="$test_root/bin/mise" result name
+  local YARD_PROJECTS="$test_root/lookup-root" YARD_DRY=1 YARD_MISE="$test_root/bin/mise"
+  export YARD_PROJECTS YARD_DRY YARD_MISE
+  cat > "$fake_mise" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod 755 "$fake_mise"
+  mkdir -p "$root"
+  for name in alpha bravo charlie delta; do
+    mkdir -p "$root/$name/node_modules"
+    printf '%s\n' '{"name":"'"$name"'","scripts":{"dev":"vite"},"devDependencies":{"vite":"^6.0.0"}}' > "$root/$name/package.json"
+  done
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard start alpha --json 2>"$err") || return 1
+  assert_json '.ok == true and .site == "alpha"' "$result" || return 1
+  [[ ! -s "$err" ]]
+}
+
+test_external_php_process_is_not_stopped() {
+  local root="$test_root/php-root" project="$test_root/php-root/external" output status pid
+  mkdir -p "$project/public" "$YARD_STATE/serve"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","showCreateTerminal":false,"updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$project/composer.json"
+  : > "$project/public/index.php"
+  printf 'external\t8141\n' > "$YARD_STATE/ports"
+  /usr/bin/sleep 60 &
+  pid=$!
+  printf '%s\n' "$pid" > "$YARD_STATE/serve/external.pid"
+  set +e
+  output=$(run_yard dev-stop external 2>&1)
+  status=$?
+  set -e
+  kill -0 "$pid" 2>/dev/null || return 1
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [[ "$status" == 1 ]] || { LAST_ERROR="expected refusal, got $status: $output"; return 1; }
+  assert_json '.ok == false and .error != ""' "$output"
+}
+
+test_yard_owned_php_process_can_be_stopped() {
+  local root="$test_root/owned-root" project="$test_root/owned-root/owned" port=8142 pid output
+  mkdir -p "$project/public" "$YARD_STATE/serve"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$project/composer.json"
+  : > "$project/public/index.php"
+  printf 'owned\t%s\n' "$port" > "$YARD_STATE/ports"
+  bash -c 'exec -a "php -S 127.0.0.1:8142" /usr/bin/sleep 60' &
+  pid=$!
+  printf '%s\n' "$pid" > "$YARD_STATE/serve/owned.pid"
+  output=$(run_yard dev-stop owned) || { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; return 1; }
+  wait "$pid" 2>/dev/null || true
+  assert_json '.ok == true and .action == "dev-stop" and .kind == "php"' "$output" || return 1
+  [[ ! -e "$YARD_STATE/serve/owned.pid" ]]
+}
+
+test_docker_service_remove_preserves_data_by_default() {
+  local fake_docker="$test_root/bin/docker" data="$YARD_STATE/service-data/mysql" output
+  local YARD_DOCKER="$test_root/bin/docker" YARD_DRY=1
+  cat > "$fake_docker" <<'EOF'
+#!/usr/bin/env bash
+exit 99
+EOF
+  chmod 755 "$fake_docker"
+  export YARD_DOCKER YARD_DRY
+  : > "$YARD_FAKE_LOG"
+  output=$(run_yard service-install mysql) || return 1
+  assert_json '.ok == true and .id == "mysql"' "$output" || return 1
+  [[ -f "$YARD_STATE/services/mysql" ]] || return 1
+  mkdir -p "$data"
+  printf 'keep database\n' > "$data/important.sql"
+  output=$(run_yard service-remove mysql) || return 1
+  assert_json '.ok == true and .action == "service-remove"' "$output" || return 1
+  [[ ! -e "$YARD_STATE/services/mysql" && -f "$data/important.sql" ]] || return 1
+  grep -Fq 'docker rm -f yard-mysql' "$YARD_FAKE_LOG"
+}
+
+test_docker_service_lifecycle_commands_are_owned_and_explicit() {
+  local result
+  local YARD_DRY=1
+  export YARD_DRY
+  mkdir -p "$YARD_STATE/services"
+  printf '%s\n' ok > "$YARD_STATE/services/mysql"
+  : > "$YARD_FAKE_LOG"
+  result=$(run_yard service start mysql) || return 1
+  assert_json '.ok == true and .action == "service" and .id == "mysql" and .running == true' "$result" || return 1
+  result=$(run_yard service stop mysql) || return 1
+  assert_json '.ok == true and .running == false' "$result" || return 1
+  result=$(run_yard service restart mysql) || return 1
+  assert_json '.ok == true and .running == true and .restarted == true' "$result" || return 1
+  grep -Fq 'docker start yard-mysql' "$YARD_FAKE_LOG" || return 1
+  grep -Fq 'docker stop yard-mysql' "$YARD_FAKE_LOG" || return 1
+  grep -Fq 'docker restart yard-mysql' "$YARD_FAKE_LOG"
+}
+
+test_front_install_dry_run_is_isolated() {
+  local result state user_unit
+  local YARD_DRY=1
+  export YARD_DRY
+  result=$(run_yard front install) || return 1
+  assert_json '.ok == true and .action == "front" and .step == "install" and .dry == true' "$result" || return 1
+  state="$YARD_STATE"
+  user_unit="$XDG_CONFIG_HOME/systemd/user/yard-ensure.service"
+  [[ -f "$state/front-install.sh" && -f "$user_unit" ]] || return 1
+  grep -Fq '# Generated by Omarchy Yard.' "$user_unit" || return 1
+  grep -Fq 'pkg nginx dnsmasq' "$YARD_FAKE_LOG"
+}
+
+test_front_install_refuses_unowned_user_unit() {
+  local unit="$XDG_CONFIG_HOME/systemd/user/yard-ensure.service" result
+  local YARD_DRY=1
+  export YARD_DRY
+  mkdir -p "$(dirname "$unit")"
+  printf '%s\n' 'Description=some other service' > "$unit"
+  expect_code 1 front install || return 1
+  assert_json '.ok == false and (.error | contains("could not store the site"))' "$LAST_OUTPUT" || return 1
+  [[ "$(cat "$unit")" == 'Description=some other service' ]]
+}
+
+test_log_clear_only_clears_yard_owned_logs() {
+  local setup_dir="$YARD_STATE/create" root="$test_root/log-projects" app="$test_root/log-projects/log-app" output
+  mkdir -p "$setup_dir" "$app/storage/logs"
+  printf 'setup output\n' > "$setup_dir/log"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$app/composer.json"
+  printf 'private app log\n' > "$app/storage/logs/laravel.log"
+  run_yard log-clear setup/create >/dev/null || return 1
+  [[ ! -s "$setup_dir/log" ]] || return 1
+  expect_code 1 log-clear app/log-app || return 1
+  assert_json '.ok == false and .error == "Yard does not own that log."' "$LAST_OUTPUT" || return 1
+  [[ "$(cat "$app/storage/logs/laravel.log")" == "private app log" ]]
+}
+
+test_development_log_is_discoverable_and_read_only() {
+  local result detail
+  mkdir -p "$YARD_STATE/serve"
+  printf 'Vite could not bind the requested port\n' > "$YARD_STATE/serve/demo.ts.log"
+  result=$(run_yard logs --json) || return 1
+  assert_json 'any(.logs[]; .id == "dev/demo--ts" and .group == "dev" and .owned == true and .exists == true)' "$result" || return 1
+  detail=$(run_yard log dev/demo--ts) || return 1
+  assert_json '.lines | any(. == "Vite could not bind the requested port")' "$detail" || return 1
+  [[ "$(cat "$YARD_STATE/serve/demo.ts.log")" == "Vite could not bind the requested port" ]]
+}
+
+test_worktree_removal_needs_confirmation_and_keeps_parent() {
+  local root="$test_root/git-projects" main="$test_root/git-projects/main" worktree="$test_root/git-projects/main--feature-login" result
+  mkdir -p "$main/public"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$main/composer.json"
+  printf '<?php echo "ok";\n' > "$main/public/index.php"
+  /usr/bin/git -C "$main" init -q || return 1
+  /usr/bin/git -C "$main" config user.name 'Yard Test'
+  /usr/bin/git -C "$main" config user.email 'yard-test@example.invalid'
+  /usr/bin/git -C "$main" config commit.gpgsign false
+  /usr/bin/git -C "$main" add composer.json public/index.php
+  /usr/bin/git -C "$main" commit -qm 'fixture project' || return 1
+  result=$(run_yard worktree-create main feature/login fresh) || return 1
+  assert_json '.ok == true and .site == "main--feature-login"' "$result" || return 1
+  [[ -f "$worktree/composer.json" ]] || return 1
+  expect_code 1 worktree-remove main--feature-login || return 1
+  [[ -f "$worktree/composer.json" ]] || return 1
+  result=$(run_yard worktree-remove main--feature-login --yes) || return 1
+  assert_json '.ok == true and .parent == "main"' "$result" || return 1
+  [[ ! -e "$worktree" && -f "$main/composer.json" && -f "$main/public/index.php" ]]
+}
+
+test_project_creation_dry_run_records_recipe_and_finishes() {
+  local fake_node="$test_root/bin/node" fake_mise="$test_root/bin/mise" root="$test_root/new-projects" result phase i
+  local YARD_PROJECTS="$test_root/new-projects" YARD_NODE="$test_root/bin/node" YARD_MISE="$test_root/bin/mise" YARD_DRY=1
+  export YARD_PROJECTS YARD_NODE YARD_MISE YARD_DRY
+  cat > "$fake_node" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' v22.1.0
+EOF
+  cat > "$fake_mise" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod 755 "$fake_node" "$fake_mise"
+  mkdir -p "$root"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","showCreateTerminal":false,"updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  export YARD_PROJECTS="$root" YARD_NODE="$fake_node" YARD_MISE="$fake_mise" YARD_DRY=1
+  : > "$YARD_FAKE_LOG"
+  result=$(run_yard create typescript sample-app) || return 1
+  assert_json '.ok == true and .started == true and .site == "sample-app"' "$result" || return 1
+  phase=running
+  for ((i = 0; i < 50; i++)); do
+    result=$(run_yard create-status) || return 1
+    phase=$(jq -r '.phase' <<<"$result")
+    [[ "$phase" == done || "$phase" == failed ]] && break
+    sleep 0.1
+  done
+  assert_json '.ok == true and .phase == "done" and .kind == "typescript"' "$result" || return 1
+  grep -Fq 'npm create vite@latest sample-app -- --template vanilla-ts --no-interactive' "$YARD_FAKE_LOG"
+}
+
+test_start_uses_safe_recipe_in_dry_mode() {
+  local root="$test_root/start-projects" app="$test_root/start-projects/vite-app" fake_mise="$test_root/bin/mise" result
+  local YARD_MISE="$test_root/bin/mise" YARD_DRY=1 YARD_PROJECTS="$test_root/start-projects"
+  export YARD_MISE YARD_DRY YARD_PROJECTS
+  mkdir -p "$app/node_modules" "$root"
+  cat > "$fake_mise" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod 755 "$fake_mise"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{"name":"vite-app","scripts":{"dev":"vite"},"devDependencies":{"vite":"^6.0.0"}}' > "$app/package.json"
+  : > "$YARD_FAKE_LOG"
+  result=$(run_yard start vite-app --json) || return 1
+  assert_json '.ok == true and .action == "start" and .site == "vite-app"' "$result" || return 1
+  grep -Fq 'npm run dev -- --host 127.0.0.1' "$YARD_FAKE_LOG"
+}
+
+test_visible_project_install_uses_terminal_and_closes_without_hold() {
+  local root="$test_root/visible-projects" fake_node="$test_root/bin/node" fake_mise="$test_root/bin/mise" terminal="$test_root/bin/terminal" result phase i
+  local YARD_PROJECTS="$test_root/visible-projects" YARD_NODE="$test_root/bin/node" YARD_MISE="$test_root/bin/mise" YARD_TERMINAL="$test_root/bin/terminal" YARD_TERMINAL_LOG="$test_root/terminal.args"
+  export YARD_PROJECTS YARD_NODE YARD_MISE YARD_TERMINAL YARD_TERMINAL_LOG
+  mkdir -p "$root"
+  cat > "$fake_node" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' v22.1.0
+EOF
+  cat > "$fake_mise" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 'visible install output'
+mkdir -p "$YARD_PROJECTS/terminal-app"
+printf '%s\n' '{"name":"terminal-app"}' > "$YARD_PROJECTS/terminal-app/package.json"
+exit 0
+EOF
+  cat > "$terminal" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$YARD_TERMINAL_LOG"
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+[[ "$#" -gt 0 ]] || exit 2
+shift
+exec "$@"
+EOF
+  chmod 755 "$fake_node" "$fake_mise" "$terminal"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","showCreateTerminal":true,"updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard create typescript terminal-app) || return 1
+  assert_json '.ok == true and .started == true' "$result" || return 1
+  phase=running
+  for ((i = 0; i < 50; i++)); do
+    result=$(run_yard create-status) || return 1
+    phase=$(jq -r '.phase' <<<"$result")
+    [[ "$phase" == done || "$phase" == failed ]] && break
+    sleep 0.1
+  done
+  assert_json '.ok == true and .phase == "done"' "$result" || return 1
+  grep -Fq -- "--dir=$root" "$YARD_TERMINAL_LOG" || return 1
+  ! grep -Fxq -- --hold "$YARD_TERMINAL_LOG" || return 1
+  grep -Fq 'visible install output' "$YARD_STATE/create/log"
+}
+
+test_release_check_beta_channel() {
+  local result
+  printf '%s\n' '[{"tag_name":"v0.1.0-beta.14","draft":false,"prerelease":true},{"tag_name":"v0.1.0-beta.15","draft":false,"prerelease":true},{"tag_name":"v9.0.0-beta.1","draft":true,"prerelease":true},{"tag_name":"v0.1.0-rc.1","draft":false,"prerelease":true}]' > "$YARD_RELEASE_ROOT/yard-releases.json"
+  printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":true,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard updates check --force) || return 1
+  assert_json '.result.yard.status == "available" and .result.yard.current == "0.1.0-beta.14" and .result.yard.latest == "0.1.0-beta.15"' "$result"
+}
+
+test_laravel_cli_update_check() {
+  local fake_cli="$test_root/bin/laravel" result
+  local YARD_LARAVEL="$test_root/bin/laravel"
+  export YARD_LARAVEL
+  cat > "$fake_cli" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 'Laravel CLI 1.0.0'
+EOF
+  chmod 755 "$fake_cli"
+  printf '%s\n' '{"tag_name":"v1.2.0"}' > "$YARD_RELEASE_ROOT/release.json"
+  printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false,"laravelCli":true}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard updates check --force) || return 1
+  assert_json '.ok == true and .result.laravelCli.status == "available" and .result.laravelCli.current == "1.0.0" and .result.laravelCli.latest == "1.2.0"' "$result" || return 1
+  result=$(run_yard settings updates-set laravel-cli false) || return 1
+  assert_json '.ok == true and .settings.updates.laravelCli == false' "$result" || return 1
+  result=$(run_yard updates check --force) || return 1
+  assert_json '.result.laravelCli.status == "disabled"' "$result"
+}
+
+test_runtime_updates_use_mise_installed_and_latest_versions() {
+  local fake_mise="$test_root/bin/mise" result
+  local YARD_MISE="$test_root/bin/mise"
+  export YARD_MISE
+  cat > "$fake_mise" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == ls && "$2" == --json ]]; then
+  printf '%s\n' '{"php":[{"version":"8.3.0","installed":true,"active":true}],"node":[{"version":"22.0.0","installed":true,"active":true}],"go":[{"version":"1.26.0","installed":true,"active":true}],"rust":[{"version":"1.80.0","installed":true,"active":true}]}'
+elif [[ "$1" == ls-remote ]]; then
+  case "$2" in
+    php) printf '%s\n' 8.3.0 8.4.0 ignored-beta ;;
+    node) printf '%s\n' 22.0.0 22.2.0 ignored-beta ;;
+    go) printf '%s\n' 1.26.0 1.27.0 ignored-beta ;;
+    rust) printf '%s\n' 1.80.0 1.81.0 ignored-beta ;;
+  esac
+else
+  exit 2
+fi
+EOF
+  chmod 755 "$fake_mise"
+  printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":false,"runtimes":true,"mailpit":false,"laravelCli":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard updates check --force) || return 1
+  assert_json '.ok == true and (.result.runtimes | length == 4) and any(.result.runtimes[]; .id == "php" and .status == "available" and .current == "8.3.0" and .latest == "8.4.0") and any(.result.runtimes[]; .id == "node" and .latest == "22.2.0") and any(.result.runtimes[]; .id == "go" and .latest == "1.27.0") and any(.result.runtimes[]; .id == "rust" and .latest == "1.81.0")' "$result"
+}
+
+test_laravel_cli_download_checks_archive_and_checksum() {
+  local arch asset prefix stage fake_cli="$test_root/fake-install/bin/laravel" hash url result
+  local YARD_LARAVEL="$test_root/fake-install/bin/laravel"
+  export YARD_LARAVEL
+  arch=$(uname -m)
+  case "$arch" in x86_64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; *) return 1 ;; esac
+  asset="laravel-cli-${arch}-unknown-linux-gnu.tar.xz"
+  prefix="laravel-cli-${arch}-unknown-linux-gnu"
+  stage="$test_root/archive-stage/$prefix"
+  mkdir -p "$stage"
+  cat > "$stage/laravel" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 'Laravel CLI 1.2.3'
+EOF
+  chmod 755 "$stage/laravel"
+  tar -cJf "$YARD_RELEASE_ROOT/$asset" -C "$test_root/archive-stage" "$prefix" || return 1
+  hash=$(sha256sum "$YARD_RELEASE_ROOT/$asset" | awk '{print $1}') || return 1
+  url="https://github.com/laravel/cli-releases/releases/download/v1.2.3/$asset"
+  printf '%s  %s\n' "$hash" "$asset" > "$YARD_RELEASE_ROOT/$asset.sha256"
+  jq -cn --arg name "$asset" --arg url "$url" --arg digest "sha256:$hash" \
+    '{tag_name:"v1.2.3",assets:[{name:$name,browser_download_url:$url,digest:$digest}]}' > "$YARD_RELEASE_ROOT/release.json"
+  result=$(run_yard cli-install) || return 1
+  assert_json '.ok == true and .action == "cli-install"' "$result" || return 1
+  [[ -x "$fake_cli" ]] || return 1
+  [[ "$($fake_cli --version)" == 'Laravel CLI 1.2.3' ]] || return 1
+
+  rm -f "$fake_cli"
+  printf '%s\n' 'unexpected archive member' > "$test_root/archive-stage/$prefix/extra.sh"
+  tar -cJf "$YARD_RELEASE_ROOT/$asset" -C "$test_root/archive-stage" "$prefix" || return 1
+  hash=$(sha256sum "$YARD_RELEASE_ROOT/$asset" | awk '{print $1}') || return 1
+  printf '%s  %s\n' "$hash" "$asset" > "$YARD_RELEASE_ROOT/$asset.sha256"
+  jq -cn --arg name "$asset" --arg url "$url" --arg digest "sha256:$hash" \
+    '{tag_name:"v1.2.3",assets:[{name:$name,browser_download_url:$url,digest:$digest}]}' > "$YARD_RELEASE_ROOT/release.json"
+  expect_code 1 cli-install || return 1
+  assert_json '.ok == false and (.error | contains("could not install"))' "$LAST_OUTPUT" || return 1
+  [[ ! -e "$fake_cli" ]]
+}
+
+test_mailpit_update_check_uses_installed_version() {
+  local binroot="$test_root/mailpit-bin" result
+  local YARD_BIN_ROOT="$test_root/mailpit-bin"
+  export YARD_BIN_ROOT
+  mkdir -p "$binroot"
+  cat > "$binroot/mailpit" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == version ]] || exit 2
+printf '%s\n' 'Mailpit version 1.0.0'
+EOF
+  chmod 755 "$binroot/mailpit"
+  printf '%s\n' '{"tag_name":"v1.2.0"}' > "$YARD_RELEASE_ROOT/release.json"
+  printf '%s\n' '{"version":1,"projectRoots":["/tmp"],"defaultProjectRoot":"/tmp","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":true,"laravelCli":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard updates check --force) || return 1
+  assert_json '.ok == true and .result.mailpit.status == "available" and .result.mailpit.current == "1.0.0" and .result.mailpit.latest == "1.2.0"' "$result"
+}
+
+test_xdebug_is_scoped_to_the_confirmed_php_version() {
+  local install="$test_root/mise/installs/php/8.3.12" mise="$test_root/bin/xdebug-mise" status enabled disabled
+  local YARD_MISE="$test_root/bin/xdebug-mise"
+  export YARD_MISE
+  mkdir -p "$install/bin" "$install/etc/php/conf.d" "$install/extensions"
+  cat > "$mise" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'ls --json') printf '%s\\n' '{"php":[{"version":"8.3.12","installed":true}]}' ;;
+  'where php@8.3.12') printf '%s\\n' '$install' ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod 755 "$mise"
+  cat > "$install/bin/php" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *'extension_loaded("xdebug")'*) [[ ( -L '$install/etc/php/conf.d/98-yard-xdebug.ini' && ! -f '$install/etc/php/conf.d/99-broken-xdebug' ) || -f '$install/etc/php/conf.d/20-user-xdebug.ini' ]] ;;
+  *'ini_get("extension_dir")'*) printf '%s\\n' '$install/extensions' ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod 755 "$install/bin/php"
+  status=$(run_yard xdebug status) || return 1
+  assert_json '.ok == true and .versions == [{version:"8.3.12",status:"unavailable"}]' "$status" || return 1
+  run_yard xdebug enable 8.3.12 >/dev/null 2>&1 && return 1
+  : > "$install/extensions/xdebug.so"
+  status=$(run_yard xdebug status) || return 1
+  assert_json '.ok == true and .versions == [{version:"8.3.12",status:"disabled"}]' "$status" || return 1
+  enabled=$(run_yard xdebug enable 8.3.12) || return 1
+  assert_json '.ok == true and .status == "enabled" and .restartRequired == true' "$enabled" || return 1
+  [[ -L "$install/etc/php/conf.d/98-yard-xdebug.ini" ]] || return 1
+  grep -Fxq "zend_extension=$install/extensions/xdebug.so" "$YARD_STATE/php/8.3.12/98-yard-xdebug.ini" || return 1
+  status=$(run_yard xdebug status) || return 1
+  assert_json '.versions[0].status == "enabled"' "$status" || return 1
+  : > "$install/etc/php/conf.d/99-broken-xdebug"
+  status=$(run_yard xdebug status) || return 1
+  assert_json '.versions[0].status == "broken"' "$status" || return 1
+  disabled=$(run_yard xdebug disable 8.3.12) || return 1
+  assert_json '.ok == true and .status == "disabled" and .restartRequired == true' "$disabled" || return 1
+  [[ ! -e "$install/etc/php/conf.d/98-yard-xdebug.ini" && ! -e "$YARD_STATE/php/8.3.12/98-yard-xdebug.ini" ]] || return 1
+  printf '%s\n' 'zend_extension=xdebug.so' > "$install/etc/php/conf.d/20-user-xdebug.ini"
+  status=$(run_yard xdebug status) || return 1
+  assert_json '.versions[0].status == "external"' "$status" || return 1
+  run_yard xdebug disable 8.3.12 >/dev/null 2>&1 && return 1
+  [[ -f "$install/etc/php/conf.d/20-user-xdebug.ini" ]] || return 1
+  rm -rf "$YARD_STATE/php"
+  mkdir -p "$test_root/outside-php"
+  ln -s "$test_root/outside-php" "$YARD_STATE/php"
+  run_yard xdebug enable 8.3.12 >/dev/null 2>&1 && return 1
+  [[ ! -e "$test_root/outside-php/8.3.12/98-yard-xdebug.ini" ]]
+}
+
+test_release_check_offline_is_reported() {
+  rm -f "$YARD_RELEASE_ROOT/yard-releases.json"
+  local result
+  result=$(run_yard updates check --force) || return 1
+  assert_json '.ok == true and .result.yard.status == "unavailable"' "$result"
+}
+
+test_release_check_rejects_oversized_fixture() {
+  local result
+  head -c 500001 /dev/zero | tr '\000' x > "$YARD_RELEASE_ROOT/yard-releases.json"
+  result=$(run_yard updates check --force) || return 1
+  assert_json '.ok == true and .result.yard.status == "unavailable"' "$result"
+}
+
+test_notification_text_is_sanitized() {
+  : > "$YARD_FAKE_LOG"
+  run_yard notify '<b>Yard</b>' '<img>' '<img src="https://example.invalid/x"> --exec' 'fallback <tag>' yard 'detail & <tag>' || return 1
+  jq -s -e 'length == 1 and all(.[]; .notify == true and ([.argv[] | strings | test("[<>&]")] | any | not))' "$YARD_FAKE_LOG" >/dev/null
+}
+
+test_user_data_is_not_removed_with_root() {
+  local root="$test_root/data-root" result
+  mkdir -p "$root/important-project"
+  printf 'keep me\n' > "$root/important-project/notes.txt"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  result=$(run_yard settings root-remove "$root") && return 1
+  [[ -f "$root/important-project/notes.txt" ]]
+}
+
+test_upgrade_from_prior_beta_preserves_projects_services_and_settings() {
+  local root="$test_root/upgrade-projects" project="$test_root/upgrade-projects/kept-app" result before settings_file
+  mkdir -p "$project/public" "$YARD_STATE/service-data/mysql" "$YARD_STATE/services"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":true}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$project/composer.json"
+  printf '<?php echo "ok";\n' > "$project/public/index.php"
+  printf 'SECRET=do-not-share\n' > "$project/.env"
+  printf 'keep service data\n' > "$YARD_STATE/service-data/mysql/keep.sql"
+  printf 'ok\n' > "$YARD_STATE/services/mysql"
+  settings_file="$XDG_CONFIG_HOME/omarchy/yard.json"
+  before=$(sha256sum "$settings_file" "$project/.env" "$YARD_STATE/service-data/mysql/keep.sql") || return 1
+  result=$(run_yard settings get) || return 1
+  assert_json '.ok == true and .settings.terminal == "system" and .settings.showCreateTerminal == true and .settings.updates.laravelCli == true and .settings.ai.enabled == false and .settings.ai.provider == ""' "$result" || return 1
+  [[ "$before" == "$(sha256sum "$settings_file" "$project/.env" "$YARD_STATE/service-data/mysql/keep.sql")" ]] || return 1
+  result=$(run_yard sites --json) || return 1
+  assert_json 'any(.sites[]; .name == "kept-app") and (.sites | tostring | contains("do-not-share") | not)' "$result" || return 1
+  result=$(run_yard services --json) || return 1
+  assert_json 'any(.services[]; .id == "mysql" and .installed == true)' "$result" || return 1
+  result=$(run_yard settings updates-set yard true) || return 1
+  assert_json '.settings.projectRoots == ["'"$root"'"] and .settings.ai.enabled == false' "$result" || return 1
+  [[ "$(cat "$project/.env")" == "SECRET=do-not-share" ]] || return 1
+  [[ "$(cat "$YARD_STATE/service-data/mysql/keep.sql")" == "keep service data" ]] || return 1
+  [[ -f "$project/composer.json" && -f "$project/public/index.php" ]]
+}
+
+test_runtime_install_rejects_shell_shaped_versions() {
+  local marker="$test_root/runtime-pwned" fake_mise="$test_root/bin/reject-mise"
+  local YARD_MISE="$test_root/bin/reject-mise"
+  export YARD_MISE
+  cat > "$fake_mise" <<EOF
+#!/bin/sh
+touch '$marker'
+EOF
+  chmod 755 "$fake_mise"
+  expect_code 1 install php '8.3;touch' || return 1
+  expect_code 1 install node '$(whoami)' || return 1
+  expect_code 1 install go '`id`' || return 1
+  [[ ! -e "$marker" ]]
+}
+
+test_mailpit_download_rejects_scripts_and_checks_checksum() {
+  local arch asset stage hash url marker dest unit result dummy
+  local YARD_DRY=1 YARD_SYSTEMCTL="$test_root/bin/mailpit-systemctl"
+  export YARD_DRY YARD_SYSTEMCTL
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64) asset=mailpit-linux-amd64.tar.gz ;;
+    aarch64|arm64) asset=mailpit-linux-arm64.tar.gz ;;
+    *) return 1 ;;
+  esac
+  stage="$test_root/mailpit-stage"
+  marker="$test_root/mailpit-executed"
+  dest="$HOME/.local/libexec/mailpit"
+  unit="$XDG_CONFIG_HOME/systemd/user/mailpit.service"
+  dummy="$YARD_SYSTEMCTL"
+  mkdir -p "$stage" "$(dirname "$dummy")"
+  rm -rf -- "$HOME/.local/libexec" "$unit"
+  cat > "$dummy" <<'EOF'
+#!/bin/sh
+exit 99
+EOF
+  chmod 755 "$dummy"
+  printf '#!/bin/sh\ntouch %s\n' "$marker" > "$stage/mailpit"
+  printf 'license\n' > "$stage/LICENSE"
+  printf 'readme\n' > "$stage/README.md"
+  tar -czf "$YARD_RELEASE_ROOT/$asset" -C "$stage" mailpit LICENSE README.md || return 1
+  hash=$(sha256sum "$YARD_RELEASE_ROOT/$asset" | awk '{print $1}') || return 1
+  url="https://github.com/axllent/mailpit/releases/download/v1.21.0/$asset"
+  jq -cn --arg name "$asset" --arg url "$url" --arg digest "sha256:${hash}" \
+    '{tag_name:"v1.21.0",assets:[{name:$name,browser_download_url:$url,digest:$digest}]}' > "$YARD_RELEASE_ROOT/release.json"
+  expect_code 1 service-install mailpit || return 1
+  [[ ! -e "$marker" && ! -e "$dest" ]] || return 1
+  printf '#!/bin/sh\n' > "$stage/install.sh"
+  tar -czf "$YARD_RELEASE_ROOT/$asset" -C "$stage" mailpit LICENSE README.md install.sh || return 1
+  hash=$(sha256sum "$YARD_RELEASE_ROOT/$asset" | awk '{print $1}') || return 1
+  jq -cn --arg name "$asset" --arg url "$url" --arg digest "sha256:${hash}" \
+    '{tag_name:"v1.21.0",assets:[{name:$name,browser_download_url:$url,digest:$digest}]}' > "$YARD_RELEASE_ROOT/release.json"
+  expect_code 1 service-install mailpit || return 1
+  [[ ! -e "$dest" ]] || return 1
+  rm -f "$stage/mailpit" "$stage/install.sh"
+  printf '\177ELF' > "$stage/mailpit"
+  tar -czf "$YARD_RELEASE_ROOT/$asset" -C "$stage" mailpit LICENSE README.md || return 1
+  jq -cn --arg name "$asset" --arg url "$url" --arg digest "sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+    '{tag_name:"v1.21.0",assets:[{name:$name,browser_download_url:$url,digest:$digest}]}' > "$YARD_RELEASE_ROOT/release.json"
+  expect_code 1 service-install mailpit || return 1
+  hash=$(sha256sum "$YARD_RELEASE_ROOT/$asset" | awk '{print $1}') || return 1
+  jq -cn --arg name "$asset" --arg url "$url" --arg digest "sha256:${hash}" \
+    '{tag_name:"v1.21.0",assets:[{name:$name,browser_download_url:$url,digest:$digest}]}' > "$YARD_RELEASE_ROOT/release.json"
+  result=$(run_yard service-install mailpit) || return 1
+  assert_json '.ok == true and .action == "service-install" and .id == "mailpit"' "$result" || return 1
+  [[ -f "$dest" && ! -e "$marker" && -f "$unit" ]] || return 1
+  grep -Fq '127.0.0.1:8025' "$unit" || return 1
+  grep -Fq 'enable --now mailpit' "$YARD_FAKE_LOG"
+}
+
+test_mailpit_lifecycle_preserves_mail_and_refuses_busy_port() {
+  local src="$test_root/mailpit-src" unit="$XDG_CONFIG_HOME/systemd/user/mailpit.service" other db result
+  local YARD_DRY=1 YARD_MAILPIT_SRC="$test_root/mailpit-src" YARD_SYSTEMCTL="$test_root/bin/mailpit-systemctl"
+  export YARD_DRY YARD_MAILPIT_SRC YARD_SYSTEMCTL
+  other="$XDG_CONFIG_HOME/systemd/user/other.service"
+  mkdir -p "$(dirname "$unit")" "$(dirname "$YARD_SYSTEMCTL")"
+  rm -rf -- "$HOME/.local/libexec"
+  printf '%s\n' '#!/bin/sh' 'if [ "$1" = version ]; then printf "%s\n" "Mailpit version 1.21.0"; fi' > "$src"
+  chmod 755 "$src"
+  cat > "$YARD_SYSTEMCTL" <<'EOF'
+#!/bin/sh
+exit 99
+EOF
+  chmod 755 "$YARD_SYSTEMCTL"
+  printf 'leave this unit alone\n' > "$other"
+  result=$(run_yard service-install mailpit) || return 1
+  assert_json '.ok == true and .id == "mailpit"' "$result" || return 1
+  [[ "$(cat "$other")" == "leave this unit alone" ]] || return 1
+  db="$YARD_STATE/service-data/mailpit/mailpit.db"
+  printf 'caught mail\n' > "$db"
+  export YARD_PORT_BUSY=8025
+  expect_code 1 service start mailpit || return 1
+  assert_json '.ok == false and (.error | contains("Port 8025"))' "$LAST_OUTPUT" || return 1
+  unset YARD_PORT_BUSY
+  [[ -f "$db" && -f "$unit" ]] || return 1
+  run_yard service start mailpit >/dev/null || return 1
+  run_yard service stop mailpit >/dev/null || return 1
+  run_yard service restart mailpit >/dev/null || return 1
+  grep -Fq -- '--user start mailpit' "$YARD_FAKE_LOG" || return 1
+  grep -Fq -- '--user stop mailpit' "$YARD_FAKE_LOG" || return 1
+  grep -Fq -- '--user restart mailpit' "$YARD_FAKE_LOG" || return 1
+  result=$(run_yard service-remove mailpit) || return 1
+  assert_json '.ok == true and .action == "service-remove"' "$result" || return 1
+  [[ ! -e "$unit" && "$(cat "$db")" == "caught mail" && "$(cat "$other")" == "leave this unit alone" ]] || return 1
+  run_yard service-install mailpit >/dev/null || return 1
+  result=$(run_yard service-remove mailpit delete-mail) || return 1
+  assert_json '.ok == true' "$result" || return 1
+  [[ ! -e "$db" && "$(cat "$other")" == "leave this unit alone" ]]
+}
+
+test_service_install_refuses_a_busy_port_and_leaves_other_state() {
+  local marker="$test_root/docker-ran" network="$XDG_CONFIG_HOME/NetworkManager/conf.d/unrelated.conf" docker="$test_root/bin/busy-docker"
+  local YARD_DRY=1 YARD_PORT_BUSY=3306 YARD_DOCKER="$test_root/bin/busy-docker"
+  export YARD_DRY YARD_PORT_BUSY YARD_DOCKER
+  mkdir -p "$YARD_STATE/services" "$(dirname "$network")" "$(dirname "$docker")"
+  printf 'ok\n' > "$YARD_STATE/services/redis"
+  printf 'unrelated network\n' > "$network"
+  cat > "$docker" <<EOF
+#!/bin/sh
+touch '$marker'
+exit 99
+EOF
+  chmod 755 "$docker"
+  expect_code 1 service-install mysql || return 1
+  assert_json '.ok == false and (.error | contains("Port 3306"))' "$LAST_OUTPUT" || return 1
+  [[ ! -e "$YARD_STATE/services/mysql" && ! -e "$marker" ]] || return 1
+  [[ "$(cat "$YARD_STATE/services/redis")" == "ok" ]] || return 1
+  [[ "$(cat "$network")" == "unrelated network" ]] || return 1
+  ! grep -Fq 'docker run' "$YARD_FAKE_LOG"
+}
+
+test_front_door_leaves_unrelated_network_config() {
+  local network="$XDG_CONFIG_HOME/NetworkManager/conf.d/unrelated.conf" other="$XDG_CONFIG_HOME/systemd/user/other.service"
+  local YARD_DRY=1
+  export YARD_DRY
+  mkdir -p "$(dirname "$network")" "$(dirname "$other")"
+  printf 'unrelated network\n' > "$network"
+  printf 'leave this unit alone\n' > "$other"
+  run_yard front install >/dev/null || return 1
+  [[ "$(cat "$network")" == "unrelated network" ]] || return 1
+  [[ "$(cat "$other")" == "leave this unit alone" ]]
+}
+
+test_ai_preview_excludes_secrets_and_stays_off() {
+  local root="$test_root/ai-projects" project="$test_root/ai-projects/demo" result
+  mkdir -p "$project/public"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{"require":{"php":"^8.3"}}' > "$project/composer.json"
+  printf '%s\n' '{"scripts":{"dev":"vite"}}' > "$project/package.json"
+  printf '<?php echo "ok";\n' > "$project/public/index.php"
+  printf 'SECRET=do-not-share\n' > "$project/.env"
+  printf 'private key\n' > "$project/id_rsa"
+  result=$(run_yard ai preview demo) || return 1
+  assert_json '.ok == true and .enabled == false and .preview.php == "^8.3" and .preview.devScript == "vite" and (.preview.excluded | index(".env") != null) and (.preview.excluded | index("id_rsa") != null)' "$result" || return 1
+  [[ "$result" != *do-not-share* && "$result" != *'private key'* ]] || return 1
+  expect_code 1 ai ask demo --send || return 1
+  assert_json '.ok == false and (.error | contains("off"))' "$LAST_OUTPUT" || return 1
+  [[ ! -e "$YARD_STATE/ai-conversation.json" ]] || return 1
+  expect_code 1 settings ai-set remote || return 1
+  [[ "$(cat "$project/.env")" == "SECRET=do-not-share" ]]
+}
+
+test_ai_local_summary_stays_on_this_computer_and_can_be_cleared() {
+  local root="$test_root/ai-local-projects" project="$test_root/ai-local-projects/demo" result before
+  mkdir -p "$project"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$project/composer.json"
+  printf 'SECRET=do-not-share\n' > "$project/.env"
+  before=$(sha256sum "$project/.env" "$project/composer.json") || return 1
+  result=$(run_yard settings ai-set local) || return 1
+  assert_json '.settings.ai.enabled == true and .settings.ai.provider == "local"' "$result" || return 1
+  result=$(run_yard ai ask demo --send) || return 1
+  assert_json '.ok == true and .source == "local" and .leavesMachine == false and (.text | contains("Nothing left this computer"))' "$result" || return 1
+  [[ "$result" != *do-not-share* ]] || return 1
+  [[ -f "$YARD_STATE/ai-conversation.json" ]] || return 1
+  [[ "$before" == "$(sha256sum "$project/.env" "$project/composer.json")" ]] || return 1
+  result=$(run_yard ai clear) || return 1
+  assert_json '.ok == true and .action == "ai-clear"' "$result" || return 1
+  [[ ! -e "$YARD_STATE/ai-conversation.json" && -f "$project/.env" ]]
+}
+
+test_ai_xai_sends_only_the_approved_preview() {
+  local root="$test_root/ai-xai-projects" project="$test_root/ai-xai-projects/demo" result body
+  local XAI_API_KEY=test-key-fixture-0001
+  export XAI_API_KEY
+  mkdir -p "$project"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false},"ai":{"enabled":true,"provider":"xai"}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$project/composer.json"
+  printf 'SECRET=do-not-share\n' > "$project/.env"
+  printf '%s\n' '{"choices":[{"message":{"content":"A short approved summary."}}]}' > "$YARD_RELEASE_ROOT/ai-chat.json"
+  result=$(run_yard ai ask demo --send) || return 1
+  assert_json '.ok == true and .source == "xai" and .leavesMachine == true and .text == "A short approved summary."' "$result" || return 1
+  [[ "$result" != *do-not-share* && "$result" != *test-key-fixture-0001* ]] || return 1
+  body=$(jq -r 'select(.aiRequest == true) | .body' "$YARD_FAKE_LOG") || return 1
+  [[ -n "$body" && "$body" != *do-not-share* && "$body" != *test-key-fixture-0001* ]] || return 1
+  [[ "$body" == *'"model":"grok-4.7"'* ]] || return 1
+  [[ "$(cat "$project/.env")" == "SECRET=do-not-share" ]]
+}
+
+test_share_stays_off_until_confirmed_and_can_be_revoked() {
+  local root="$test_root/share-projects" project="$test_root/share-projects/demo" result id
+  mkdir -p "$project"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$project/composer.json"
+  printf 'SECRET=do-not-share\n' > "$project/.env"
+  result=$(run_yard share status) || return 1
+  assert_json '.ok == true and .enabled == false and .reachable == false and (.shares | length == 0)' "$result" || return 1
+  expect_code 1 share create demo --scope name --minutes 15 --yes || return 1
+  [[ ! -e "$YARD_STATE/shares.json" ]] || return 1
+  result=$(run_yard settings share-set true) || return 1
+  assert_json '.settings.share.enabled == true' "$result" || return 1
+  expect_code 1 share create demo --scope name --minutes 15 || return 1
+  result=$(run_yard share create demo --scope name --minutes 15 --yes) || return 1
+  assert_json '.ok == true and .reachable == false and .scope == "name" and (.tunnel | contains("does not start a tunnel"))' "$result" || return 1
+  id=$(jq -r '.id' <<<"$result")
+  [[ "$id" =~ ^[0-9a-f]{8}$ ]] || return 1
+  [[ "$(cat "$YARD_STATE/shares.json")" != *do-not-share* ]] || return 1
+  [[ "$(cat "$project/.env")" == "SECRET=do-not-share" ]] || return 1
+  result=$(run_yard share status) || return 1
+  assert_json '.shares | length == 1' "$result" || return 1
+  printf '%s\n' '[{"id":"abcdef12","site":"demo","scope":"name","createdAt":1,"expiresAt":1}]' > "$YARD_STATE/shares.json"
+  result=$(run_yard share status) || return 1
+  assert_json '.shares | length == 0' "$result" || return 1
+  result=$(run_yard share revoke abcdef12) || return 1
+  assert_json '.ok == true and .action == "share-revoke"' "$result" || return 1
+  result=$(run_yard share status) || return 1
+  assert_json '.shares | length == 0' "$result"
+}
+
+test_removal_preview_keeps_projects_unless_data_deletion_is_requested() {
+  local root="$test_root/remove-projects" project="$test_root/remove-projects/kept" result network other ensure
+  mkdir -p "$project" "$YARD_STATE/service-data/mysql" "$XDG_CONFIG_HOME/systemd/user" "$XDG_CONFIG_HOME/NetworkManager/conf.d"
+  printf '%s\n' '{"version":1,"projectRoots":["'"$root"'"],"defaultProjectRoot":"'"$root"'","updates":{"automatic":false,"yard":false,"runtimes":false,"mailpit":false}}' > "$XDG_CONFIG_HOME/omarchy/yard.json"
+  printf '%s\n' '{}' > "$project/composer.json"
+  printf 'SECRET=do-not-share\n' > "$project/.env"
+  printf 'yard log\n' > "$YARD_STATE/error.log"
+  printf 'keep service data\n' > "$YARD_STATE/service-data/mysql/keep.sql"
+  network="$XDG_CONFIG_HOME/NetworkManager/conf.d/unrelated.conf"
+  other="$XDG_CONFIG_HOME/systemd/user/other.service"
+  ensure="$XDG_CONFIG_HOME/systemd/user/yard-ensure.service"
+  printf 'unrelated network\n' > "$network"
+  printf 'leave this unit alone\n' > "$other"
+  printf 'Description=some other service\n' > "$ensure"
+  result=$(run_yard footprint) || return 1
+  assert_json '.ok == true and .projects == "kept" and .configExists == true and .serviceData == true and any(.files[]; .name == "error.log")' "$result" || return 1
+  expect_code 1 remove-yard || return 1
+  [[ -f "$project/.env" && -f "$YARD_STATE/error.log" && -f "$XDG_CONFIG_HOME/omarchy/yard.json" ]] || return 1
+  result=$(run_yard remove-yard --yes) || return 1
+  assert_json '.ok == true and .projects == "kept" and .deleteData == false' "$result" || return 1
+  [[ -f "$project/.env" && -f "$project/composer.json" && -f "$YARD_STATE/service-data/mysql/keep.sql" ]] || return 1
+  [[ ! -e "$YARD_STATE/error.log" && ! -e "$XDG_CONFIG_HOME/omarchy/yard.json" ]] || return 1
+  [[ "$(cat "$network")" == "unrelated network" && "$(cat "$other")" == "leave this unit alone" && "$(cat "$ensure")" == "Description=some other service" ]] || return 1
+  result=$(run_yard remove-yard --yes --delete-data) || return 1
+  assert_json '.deleteData == true' "$result" || return 1
+  [[ ! -e "$YARD_STATE/service-data" && -f "$project/.env" ]]
+}
+
+test_settings_screen_strings_and_confirmation_commands() {
+  local file key pane="$repo/SettingsPane.qml"
+  for file in "$repo/SettingsPane.qml" "$repo/ApplicationsPane.qml"; do
+    [[ -f "$file" ]] || return 1
+    while IFS= read -r key; do
+      [[ -n "$key" ]] || continue
+      if ! jq -e --arg key "$key" 'has($key)' "$repo/i18n/en.json" >/dev/null; then
+        LAST_ERROR="missing English string: $key"
+        return 1
+      fi
+    done < <(grep -oE 'phrases\.t\("[^"]+"\)' "$file" | sed -E 's/^phrases\.t\("([^"]+)"\)$/\1/')
+  done
+  grep -Fq '["settings", "share-set", "true"]' "$pane" || return 1
+  grep -Fq '["settings", "share-set", "false"]' "$pane" || return 1
+  grep -Fq '"share", "create", shareProject, "--scope", "name", "--minutes", String(shareMinutes), "--yes"' "$pane" || return 1
+  grep -Fq 'onClicked: root.shareReview = true' "$pane" || return 1
+  grep -Fq 'onClicked: root.createShare()' "$pane" || return 1
+  grep -Fq 'var args = [yard(), "remove-yard", "--yes"]' "$pane" || return 1
+  grep -Fq 'if (removeData && footprint.serviceData === true) args.push("--delete-data")' "$pane" || return 1
+  grep -Fq 'onClicked: root.removeYard()' "$pane" || return 1
+}
+
+printf '1..54\n'
+record_case shell 'help shows stable public commands' test_help
+record_case cli 'CLI rejects unknown flags with usage exit code and JSON error' test_cli_usage_contract
+record_case cli 'CLI text mode emits concise sentences' test_cli_text_output
+record_case cli 'all documented public CLI commands return valid JSON contracts' test_public_cli_json_contracts
+record_case cli 'unknown project actions fail without starting or stopping anything' test_unknown_project_actions_fail_as_json
+record_case shell 'settings defaults load in isolated config home' test_settings_defaults
+record_case shell 'prior-beta settings load without changing projects or service data' test_legacy_settings_load_without_touching_user_data
+record_case shell 'settings update round-trips with private file permissions' test_settings_update_roundtrip
+record_case shell 'settings reject unknown update preferences' test_settings_reject_unknown_preference
+record_case shell 'terminal preferences round-trip and reject unknown terminal ids' test_terminal_preferences_round_trip
+record_case shell 'settings reject symlinked project roots' test_settings_reject_symlinked_root
+record_case shell 'project folders can be added/defaulted/removed without deleting them' test_settings_root_changes_preserve_directories
+record_case shell 'invalid settings are rejected without overwriting the file' test_invalid_settings_do_not_get_overwritten
+record_case discovery 'project discovery recognizes PHP, Go, Rust, and Vite project layouts' test_project_discovery
+record_case lifecycle 'project creation catalog publishes complete template contracts' test_create_catalog_contract
+record_case lifecycle 'project creation rejects traversal names and symlinked roots' test_create_rejects_bad_names_before_creating
+record_case lifecycle 'all project templates finish with isolated fake installers' test_all_template_installers_with_fake_tools
+record_case lifecycle 'linking and unlinking a project never deletes its files' test_link_unlink_preserves_project
+record_case discovery 'early project lookups do not emit closed-pipe errors' test_site_lookup_does_not_report_closed_pipe
+record_case lifecycle 'an unrelated PHP PID marker never causes Yard to kill an external process' test_external_php_process_is_not_stopped
+record_case lifecycle 'Yard stops only a process whose command and marker establish ownership' test_yard_owned_php_process_can_be_stopped
+record_case services 'removing a Docker database service preserves data unless explicitly requested' test_docker_service_remove_preserves_data_by_default
+record_case services 'owned Docker services use explicit start, stop, and restart actions' test_docker_service_lifecycle_commands_are_owned_and_explicit
+record_case services 'front door installation dry-run stays in isolated Yard paths' test_front_install_dry_run_is_isolated
+record_case services 'front door setup refuses to overwrite an unrelated user service' test_front_install_refuses_unowned_user_unit
+record_case lifecycle 'only Yard-owned logs can be cleared' test_log_clear_only_clears_yard_owned_logs
+record_case lifecycle 'development server failures have a discoverable per-project log' test_development_log_is_discoverable_and_read_only
+record_case lifecycle 'worktree removal requires confirmation and leaves the parent project intact' test_worktree_removal_needs_confirmation_and_keeps_parent
+record_case lifecycle 'project creation runs its recipe through the isolated job and records completion' test_project_creation_dry_run_records_recipe_and_finishes
+record_case lifecycle 'Start uses the expected loopback-bound Vite recipe without launching a real process' test_start_uses_safe_recipe_in_dry_mode
+record_case lifecycle 'visible project creation opens the selected terminal without hold-open behavior' test_visible_project_install_uses_terminal_and_closes_without_hold
+record_case updates 'beta update check selects the newest eligible release' test_release_check_beta_channel
+record_case updates 'Laravel CLI update status is versioned and can be disabled' test_laravel_cli_update_check
+record_case updates 'runtime update checks compare active mise versions with releases' test_runtime_updates_use_mise_installed_and_latest_versions
+record_case downloads 'runtime installation sends the validated version to mise' test_runtime_install_uses_mise_with_validated_version
+record_case downloads 'Laravel CLI downloads require a valid checksum and archive layout' test_laravel_cli_download_checks_archive_and_checksum
+record_case updates 'Mailpit update checks compare installed and latest versions' test_mailpit_update_check_uses_installed_version
+record_case security 'Xdebug status and toggles stay scoped to the selected PHP version' test_xdebug_is_scoped_to_the_confirmed_php_version
+record_case security 'notification text strips markup and control-shaped arguments' test_notification_text_is_sanitized
+record_case updates 'offline release checks report unavailable without failing the command' test_release_check_offline_is_reported
+record_case updates 'oversized release metadata is rejected safely' test_release_check_rejects_oversized_fixture
+record_case shell 'removing the only project root is refused without deleting user data' test_user_data_is_not_removed_with_root
+record_case shell 'upgrade from a prior beta keeps projects, service data, and settings' test_upgrade_from_prior_beta_preserves_projects_services_and_settings
+record_case downloads 'runtime installation rejects shell-shaped versions before calling mise' test_runtime_install_rejects_shell_shaped_versions
+record_case downloads 'Mailpit downloads reject scripts and require a matching checksum' test_mailpit_download_rejects_scripts_and_checks_checksum
+record_case services 'Mailpit start, stop, restart, and removal keep mail unless deletion is requested' test_mailpit_lifecycle_preserves_mail_and_refuses_busy_port
+record_case services 'a busy service port refuses installation and leaves other state untouched' test_service_install_refuses_a_busy_port_and_leaves_other_state
+record_case services 'front door setup leaves unrelated network configuration untouched' test_front_door_leaves_unrelated_network_config
+record_case ai 'project summary preview excludes secrets and stays off' test_ai_preview_excludes_secrets_and_stays_off
+record_case ai 'local project summary stays on this computer and can be cleared' test_ai_local_summary_stays_on_this_computer_and_can_be_cleared
+record_case ai 'xAI summary sends only the approved preview' test_ai_xai_sends_only_the_approved_preview
+record_case security 'sharing stays off until confirmed and never stores project secrets' test_share_stays_off_until_confirmed_and_can_be_revoked
+record_case security 'removal preview keeps projects and service data unless deletion is requested' test_removal_preview_keeps_projects_unless_data_deletion_is_requested
+record_case shell 'settings screen strings exist and confirmation commands stay behind a second click' test_settings_screen_strings_and_confirmation_commands
+
+report_groups
+if (( failed )); then
+  printf '# %d passed; %d failed; %d skipped\n' "$passed" "$failed" "$skipped" >&2
+  exit 1
+fi
+printf '# %d passed; %d skipped\n' "$passed" "$skipped"

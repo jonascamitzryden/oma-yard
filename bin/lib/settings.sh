@@ -20,12 +20,14 @@ settings_defaults() {
   settings_root_syntax_ok "$work" || return 1
   jq -cn --arg projects "$projects" --arg work "$work" \
     '{version:1, projectRoots:[$projects,$work], defaultProjectRoot:$projects,
-      updates:{automatic:false, yard:true, runtimes:true, mailpit:true}}'
+      terminal:"system", showCreateTerminal:true,
+      updates:{automatic:false, yard:true, runtimes:true, mailpit:true, laravelCli:true},
+      ai:{enabled:false, provider:""}, share:{enabled:false}}'
 }
 
 
 settings_load() {
-  local file size root default_root found=false raw_updates updates
+  local file size root default_root found=false raw_updates updates terminal show_create_terminal ai share
   local -a roots=()
   file=$(settings_file) || return 1
   if [[ ! -e "$file" && ! -L "$file" ]]; then
@@ -57,11 +59,19 @@ settings_load() {
     '{automatic:($raw.automatic == true),
       yard:($raw.yard != false),
       runtimes:($raw.runtimes != false),
-      mailpit:($raw.mailpit != false)}')
+      mailpit:($raw.mailpit != false),
+      laravelCli:($raw.laravelCli != false)}')
+  terminal=$(jq -r '.terminal // "system"' "$file" 2>/dev/null || printf system)
+  terminal_id_ok "$terminal" || terminal=system
+  show_create_terminal=$(jq -r '.showCreateTerminal != false' "$file" 2>/dev/null || printf true)
+  [[ "$show_create_terminal" == true ]] || show_create_terminal=false
+  ai=$(ai_normalize "$(jq -c '.ai // {}' "$file" 2>/dev/null || printf '{}')")
+  share=$(share_normalize "$(jq -c '.share // {}' "$file" 2>/dev/null || printf '{}')")
   printf '%s\n' "${roots[@]}" | jq -Rsc \
-    --arg default "$default_root" --argjson updates "$updates" \
+    --arg default "$default_root" --argjson updates "$updates" --arg terminal "$terminal" \
+    --argjson showCreateTerminal "$show_create_terminal" --argjson ai "$ai" --argjson share "$share" \
     '{version:1, projectRoots:(split("\n") | map(select(length > 0))),
-      defaultProjectRoot:$default, updates:$updates}'
+      defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates, ai:$ai, share:$share}'
 }
 
 
@@ -80,7 +90,7 @@ settings_default_root() {
 
 
 settings_write() {
-  local roots_json="$1" default_root="$2" file dir tmp raw_updates updates
+  local roots_json="$1" default_root="$2" file dir tmp raw_updates updates terminal show_create_terminal ai share
   jq -e --arg default "$default_root" \
     '(.projectRoots | type == "array" and length > 0 and length <= 12)
      and (.projectRoots | index($default) != null)
@@ -91,14 +101,20 @@ settings_write() {
     '{automatic:($raw.automatic == true),
       yard:($raw.yard != false),
       runtimes:($raw.runtimes != false),
-      mailpit:($raw.mailpit != false)}')
+      mailpit:($raw.mailpit != false),
+      laravelCli:($raw.laravelCli != false)}')
+  terminal=$(jq -r '.terminal // "system"' <<<"$roots_json")
+  terminal_id_ok "$terminal" || return 1
+  show_create_terminal=$(jq -r '.showCreateTerminal != false' <<<"$roots_json")
+  ai=$(ai_normalize "$(jq -c '.ai // {}' <<<"$roots_json" 2>/dev/null || printf '{}')")
+  share=$(share_normalize "$(jq -c '.share // {}' <<<"$roots_json" 2>/dev/null || printf '{}')")
   file=$(settings_file) || return 1
   dir=$(dirname "$file")
   mkdir -p -- "$dir" || return 1
   [[ -d "$dir" && ! -L "$dir" ]] || return 1
   tmp=$(mktemp "$dir/.yard-settings.XXXXXX") || return 1
-  jq -cn --argjson roots "$roots_json" --argjson updates "$updates" --arg default "$default_root" \
-    '{version:1, projectRoots:$roots.projectRoots, defaultProjectRoot:$default, updates:$updates}' >"$tmp" || {
+  jq -cn --argjson roots "$roots_json" --argjson updates "$updates" --arg default "$default_root" --arg terminal "$terminal" --argjson showCreateTerminal "$show_create_terminal" --argjson ai "$ai" --argjson share "$share" \
+    '{version:1, projectRoots:$roots.projectRoots, defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates, ai:$ai, share:$share}' >"$tmp" || {
     rm -f -- "$tmp"
     return 1
   }
@@ -127,8 +143,8 @@ settings_path_canonical() {
 
 
 cmd_settings() {
-  [[ $# -ge 1 ]] || die "usage: yard settings <get|root-add|root-remove|root-default|updates-set>"
-  local action="$1" path="" data="" default_root="" current="" found=false updates key value
+  [[ $# -ge 1 ]] || die "usage: yard settings <get|root-add|root-remove|root-default|updates-set|terminal-set|create-terminal-set|ai-set|share-set>"
+  local action="$1" path="" data="" default_root="" current="" found=false updates key value terminal_path=""
   local -a roots=()
   shift
   case "$action" in
@@ -152,8 +168,8 @@ cmd_settings() {
         roots+=("$path")
       fi
       data=$(printf '%s\n' "${roots[@]}" | jq -Rsc \
-        --arg default "$default_root" --argjson updates "$(jq -c '.updates' <<<"$data")" \
-        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default, updates:$updates}')
+        --arg default "$default_root" --arg terminal "$(jq -r '.terminal' <<<"$data")" --argjson showCreateTerminal "$(jq -c '.showCreateTerminal' <<<"$data")" --argjson updates "$(jq -c '.updates' <<<"$data")" \
+        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates}')
       settings_write "$data" "$default_root" || die "could not save Yard settings"
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
@@ -177,8 +193,8 @@ cmd_settings() {
       ((${#kept[@]} > 0)) || die "Yard needs at least one project folder"
       if [[ "$default_root" == "$path" ]]; then default_root=${kept[0]}; fi
       data=$(printf '%s\n' "${kept[@]}" | jq -Rsc \
-        --arg default "$default_root" --argjson updates "$(jq -c '.updates' <<<"$data")" \
-        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default, updates:$updates}')
+        --arg default "$default_root" --arg terminal "$(jq -r '.terminal' <<<"$data")" --argjson showCreateTerminal "$(jq -c '.showCreateTerminal' <<<"$data")" --argjson updates "$(jq -c '.updates' <<<"$data")" \
+        '{projectRoots:(split("\n") | map(select(length > 0))), defaultProjectRoot:$default, terminal:$terminal, showCreateTerminal:$showCreateTerminal, updates:$updates}')
       settings_write "$data" "$default_root" || die "could not save Yard settings"
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
@@ -193,17 +209,18 @@ cmd_settings() {
         [[ "$current" == "$path" ]] && found=true
       done
       [[ "$found" == true ]] || die "project folder is not in Yard settings"
-      settings_write "$(jq -c '{projectRoots:.projectRoots, updates:.updates}' <<<"$data")" "$path" \
+      settings_write "$(jq -c '{projectRoots:.projectRoots, terminal:.terminal, showCreateTerminal:.showCreateTerminal, updates:.updates}' <<<"$data")" "$path" \
         || die "could not save Yard settings"
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
       ;;
     updates-set)
-      [[ $# -eq 2 ]] || die "usage: yard settings updates-set <automatic|yard|runtimes|mailpit> <true|false>"
+      [[ $# -eq 2 ]] || die "usage: yard settings updates-set <automatic|yard|runtimes|mailpit|laravel-cli> <true|false>"
       key="$1"
       value="$2"
+      if [[ "$key" == laravel-cli ]]; then key=laravelCli; fi
       case "$key" in
-        automatic|yard|runtimes|mailpit) ;;
+        automatic|yard|runtimes|mailpit|laravelCli) ;;
         *) die "unknown update preference" ;;
       esac
       [[ "$value" == true || "$value" == false ]] || die "update preference must be true or false"
@@ -217,6 +234,56 @@ cmd_settings() {
       data=$(settings_load) || die "could not read Yard settings"
       settings_emit "$data"
       ;;
-    *) die "usage: yard settings <get|root-add|root-remove|root-default|updates-set>" ;;
+    terminal-set)
+      [[ $# -eq 1 ]] || die "usage: yard settings terminal-set <system|foot>"
+      terminal_id_ok "$1" || die "unknown terminal"
+      terminal_path=""
+      case "$1" in
+        system) terminal_path=/usr/bin/xdg-terminal-exec ;;
+        foot) terminal_path=/usr/bin/foot ;;
+      esac
+      [[ -x "$terminal_path" ]] || die "that terminal is not installed"
+      data=$(settings_load) || die "Yard settings are invalid; no changes were made"
+      default_root=$(jq -r '.defaultProjectRoot' <<<"$data")
+      data=$(jq -cn --argjson settings "$data" --arg terminal "$1" '$settings | .terminal = $terminal')
+      settings_write "$data" "$default_root" || die "could not save Yard settings"
+      data=$(settings_load) || die "could not read Yard settings"
+      settings_emit "$data"
+      ;;
+    create-terminal-set)
+      [[ $# -eq 1 ]] || die "usage: yard settings create-terminal-set <true|false>"
+      [[ "$1" == true || "$1" == false ]] || die "setting must be true or false"
+      data=$(settings_load) || die "Yard settings are invalid; no changes were made"
+      default_root=$(jq -r '.defaultProjectRoot' <<<"$data")
+      data=$(jq -cn --argjson settings "$data" --argjson value "$1" '$settings | .showCreateTerminal = $value')
+      settings_write "$data" "$default_root" || die "could not save Yard settings"
+      data=$(settings_load) || die "could not read Yard settings"
+      settings_emit "$data"
+      ;;
+    ai-set)
+      [[ $# -eq 1 ]] || die "usage: yard settings ai-set <off|local|xai>"
+      data=$(settings_load) || die "Yard settings are invalid; no changes were made"
+      default_root=$(jq -r '.defaultProjectRoot' <<<"$data")
+      case "$1" in
+        off) data=$(jq -c '.ai = {enabled:false, provider:""}' <<<"$data") ;;
+        local) data=$(jq -c '.ai = {enabled:true, provider:"local"}' <<<"$data") ;;
+        xai) data=$(jq -c '.ai = {enabled:true, provider:"xai"}' <<<"$data") ;;
+        *) die "unknown project summary choice" ;;
+      esac
+      settings_write "$data" "$default_root" || die "could not save Yard settings"
+      data=$(settings_load) || die "could not read Yard settings"
+      settings_emit "$data"
+      ;;
+    share-set)
+      [[ $# -eq 1 ]] || die "usage: yard settings share-set <true|false>"
+      [[ "$1" == true || "$1" == false ]] || die "setting must be true or false"
+      data=$(settings_load) || die "Yard settings are invalid; no changes were made"
+      default_root=$(jq -r '.defaultProjectRoot' <<<"$data")
+      data=$(jq -c --argjson enabled "$1" '.share = {enabled:$enabled}' <<<"$data")
+      settings_write "$data" "$default_root" || die "could not save Yard settings"
+      data=$(settings_load) || die "could not read Yard settings"
+      settings_emit "$data"
+      ;;
+    *) die "usage: yard settings <get|root-add|root-remove|root-default|updates-set|terminal-set|create-terminal-set|ai-set|share-set>" ;;
   esac
 }

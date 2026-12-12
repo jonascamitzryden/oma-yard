@@ -25,7 +25,18 @@ Item {
   readonly property bool inList: current !== null && matchesLang(current) && matchesKind(current) && matchesQuery(current)
   readonly property bool currentVisible: inList && current.hidden !== true && current.missing !== true
   readonly property int listedCount: favoriteSites.length + otherSites.length + hiddenSites.length
-  readonly property bool needsSetup: inList && siteNeedsSetup(current)
+  readonly property bool needsSetup: inList && (siteNeedsSetup(current) || runtimeMissing(current) !== "")
+  readonly property bool startFailed: inList && current && host && host.finishedSite !== ""
+      && host.finishedSite === current.name && !siteRunning(current)
+  readonly property bool folderMissing: inList && current && current.missing === true
+  readonly property bool showDoctor: needsSetup || startFailed || folderMissing
+  property string aiPreview: ""
+  property string aiAnswer: ""
+  property string aiSource: ""
+  property string aiNotice: ""
+  property bool aiEnabled: false
+  property string aiProvider: ""
+  property string aiStep: ""
   property bool nameTouched: false
   property bool pathEdited: false
   property bool addOpen: false
@@ -41,6 +52,12 @@ Item {
     worktreeArm = ""
     worktreeArmName = ""
     worktreeDb = "shared"
+    aiPreview = ""
+    aiAnswer = ""
+    aiSource = ""
+    aiNotice = ""
+    aiEnabled = false
+    aiProvider = ""
     if (host) host.refreshWorktrees(site)
     if (host && site !== "" && site === host.httpsFor) return
     httpsArm = ""
@@ -156,6 +173,54 @@ Item {
         || site.setupNpm === "npm install"
         || site.setupBuild === "npm run build"
         || databaseSetupLine(site) !== ""
+        || runtimeMissing(site) !== ""
+  }
+
+  function doctorUsesDevLog() {
+    var devSuffix = current ? String(current.devKind || "") : ""
+    return ["ts", "go", "rust", "rustnative", "gonative"].indexOf(devSuffix) >= 0
+  }
+
+  function openProjectDoctorLog() {
+    if (!host || !current) return
+    host.page = "logs"
+    var devSuffix = String(current.devKind || "")
+    host.selectedLog = doctorUsesDevLog() ? "dev/" + String(current.name) + "--" + devSuffix : "setup/create"
+    if (host.refreshLogs) host.refreshLogs()
+    if (host.refreshLog) host.refreshLog()
+  }
+
+  function textFieldFocused() {
+    var item = Window.activeFocusItem
+    return item instanceof TextInput
+  }
+
+  function siteKey(site) {
+    if (!site) return ""
+    return site.select || site.name || ""
+  }
+
+  function cycleSite(delta) {
+    if (!host) return
+    var sites = []
+    var groups = [favoriteSites, otherSites, hiddenSites]
+    var g, i, index, next
+    for (g = 0; g < groups.length; g++) {
+      var list = groups[g]
+      for (i = 0; i < list.length; i++) sites.push(list[i])
+    }
+    if (sites.length === 0) return
+    index = -1
+    for (i = 0; i < sites.length; i++) {
+      if (siteKey(sites[i]) === host.selectedSite) {
+        index = i
+        break
+      }
+    }
+    if (index < 0) next = delta < 0 ? sites.length - 1 : 0
+    else next = (index + delta + sites.length) % sites.length
+    host.scopeChosen = true
+    host.selectedSite = siteKey(sites[next])
   }
 
   function siteRunning(site) {
@@ -499,6 +564,27 @@ Item {
     return null
   }
 
+  function textOrEmpty(value) {
+    if (value === undefined || value === null) return ""
+    return String(value)
+  }
+
+  function listOrEmpty(value) {
+    if (!value || value.length === undefined) return []
+    return value
+  }
+
+  function languageField(id, key) {
+    var lang = language(id)
+    if (!lang) return ""
+    return textOrEmpty(lang[key])
+  }
+
+  function languageInstalled(id) {
+    var lang = language(id)
+    return listOrEmpty(lang && lang.installed)
+  }
+
   function siteTool(id) {
     if (!current || !current.tools) return null
     for (var i = 0; i < current.tools.length; i++) {
@@ -511,6 +597,19 @@ Item {
     if (!host) return
     host.scopeChosen = true
     host.selectedSite = name
+  }
+
+  Shortcut {
+    sequence: "Right"
+    context: Qt.WindowShortcut
+    enabled: !root.textFieldFocused()
+    onActivated: root.cycleSite(Commons.I18n.rightToLeft ? -1 : 1)
+  }
+  Shortcut {
+    sequence: "Left"
+    context: Qt.WindowShortcut
+    enabled: !root.textFieldFocused()
+    onActivated: root.cycleSite(Commons.I18n.rightToLeft ? 1 : -1)
   }
 
   Item {
@@ -876,6 +975,13 @@ Item {
                 enabled: root.host && !root.host.busy
                 onClicked: root.openLinkForm()
               }
+              Button {
+                text: root.phrases ? root.phrases.t("apps.quickOpenRuntimes") : ""
+                bordered: false
+                fontSize: Style.font.bodySmall
+                enabled: root.host && !root.host.busy
+                onClicked: root.host.page = "php"
+              }
             }
             PlainText {
               width: parent.width
@@ -924,6 +1030,13 @@ Item {
               color: Qt.darker(Commons.Color.popups.text, 1.25)
               font.pixelSize: Style.font.caption
             }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.quickOptional") : ""
+              color: Qt.darker(Commons.Color.popups.text, 1.25)
+              font.pixelSize: Style.font.caption
+            }
           }
         }
 
@@ -962,21 +1075,367 @@ Item {
         }
 
         PlainText {
-          visible: root.currentVisible && root.host && root.host.finishedSite === root.current.name
-                   && !root.siteRunning(root.current)
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.phrases ? root.phrases.t("apps.failedNext") : ""
-          color: Qt.darker(Commons.Color.popups.text, 1.25)
-          font.pixelSize: Style.font.bodySmall
-        }
-
-        PlainText {
           visible: root.inList && root.pathLine(root.current) !== ""
           width: parent.width
           text: root.pathLine(root.current)
           elide: Text.ElideMiddle
           color: Qt.darker(Commons.Color.popups.text, 1.25)
+          font.pixelSize: Style.font.caption
+        }
+
+        Rectangle {
+          visible: root.showDoctor
+          width: parent.width
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.accent, 0.12)
+          implicitHeight: setupColumn.implicitHeight + Style.space(20)
+          height: implicitHeight
+
+          Column {
+            id: setupColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
+            anchors.topMargin: Style.space(10)
+            spacing: Style.space(4)
+
+            PlainText {
+              text: root.phrases ? root.phrases.t("apps.doctorTitle") : ""
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.doctorNote") : "Yard found items to check. Choose an action below to change this project."
+              color: Qt.darker(Commons.Color.popups.text, 1.35)
+              font.pixelSize: Style.font.caption
+            }
+            PlainText {
+              visible: root.folderMissing
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.missing") : ""
+              color: Commons.Color.warning
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              visible: root.startFailed
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.failedNext") : ""
+              color: Commons.Color.warning
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              visible: root.runtimeMissing(root.current) !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.runtimeMissing(root.current)
+              color: Commons.Color.warning
+              font.pixelSize: Style.font.bodySmall
+            }
+            Button {
+              visible: root.runtimeMissing(root.current) !== ""
+              text: root.phrases ? root.phrases.t("apps.openRuntime") : "Open runtime settings"
+              bordered: false
+              fontSize: Style.font.caption
+              enabled: root.host && !root.host.busy && root.current
+              onClicked: root.host.openRuntimeTool(root.current.askTool)
+            }
+            PlainText {
+              visible: root.currentVisible && root.composerLine(root.current) !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.composerLine(root.current)
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              visible: root.currentVisible && root.current.setupNpm === "npm install"
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.npmInstall") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              visible: root.currentVisible && root.current.setupBuild === "npm run build"
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.npmBuild") : ""
+              font.pixelSize: Style.font.bodySmall
+            }
+            Row {
+              visible: root.currentVisible && root.current.setupComposer === "composer install"
+              spacing: Style.space(4)
+              Button {
+                text: root.phrases ? root.phrases.t("apps.runComposer") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy
+                onClicked: root.host.startProjectAction(root.current.name, "composer")
+              }
+            }
+            Row {
+              visible: root.currentVisible && root.current.setupNpm === "npm install"
+              spacing: Style.space(4)
+              Button {
+                text: root.phrases ? root.phrases.t("apps.runNpm") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy
+                onClicked: root.host.startProjectAction(root.current.name, "npm")
+              }
+            }
+            Row {
+              visible: root.currentVisible && root.current.setupBuild === "npm run build"
+              spacing: Style.space(4)
+              Button {
+                text: root.phrases ? root.phrases.t("apps.runBuild") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy
+                onClicked: root.host.startProjectAction(root.current.name, "build")
+              }
+            }
+            Button {
+              visible: root.currentVisible && (root.needsSetup || root.startFailed)
+              text: root.phrases
+                    ? root.phrases.t(root.doctorUsesDevLog() ? "apps.viewDevLog" : "apps.viewSetupLog")
+                    : ""
+              bordered: false
+              fontSize: Style.font.caption
+              enabled: root.host && !root.host.busy
+              onClicked: root.openProjectDoctorLog()
+            }
+            PlainText {
+              visible: root.currentVisible && root.databaseSetupLine(root.current) !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.databaseSetupLine(root.current)
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              visible: root.currentVisible && root.laravelBackend(root.current)
+                       && root.databaseCanCheck(root.current)
+                       && root.host
+                       && root.host.setupCheckFor(root.current.name).status !== "pending"
+                       && root.host.setupCheckFor(root.current.name).status !== "ready"
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.migrationCheckInfo") : ""
+              color: Qt.darker(Commons.Color.popups.text, 1.35)
+              font.pixelSize: Style.font.caption
+            }
+            Row {
+              visible: root.currentVisible && (root.databaseCanCheck(root.current)
+                         || root.databaseServiceNeeded(root.current))
+              spacing: Style.space(4)
+
+              Button {
+                visible: root.databaseServiceNeeded(root.current)
+                text: root.databaseServiceActionText(root.current)
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy
+                onClicked: root.host.setupDatabaseService(root.current.dbDriver)
+              }
+              Button {
+                visible: root.current && root.laravelBackend(root.current) && root.databaseCanCheck(root.current)
+                text: {
+                  if (!root.host || !root.phrases || !root.current) return ""
+                  var state = root.host.setupCheckFor(root.current.name).status
+                  return state === "unchecked" ? root.phrases.t("apps.checkMigrations")
+                    : root.phrases.t("apps.recheckMigrations")
+                }
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy
+                onClicked: root.host.startMigrationCheck(root.current.name)
+              }
+              Button {
+                visible: root.current && root.laravelBackend(root.current)
+                         && root.host
+                         && root.host.setupCheckFor(root.current.name).status === "pending"
+                         && root.databaseCanCheck(root.current)
+                text: root.phrases ? root.phrases.t("apps.runMigrations") : ""
+                bordered: false
+                fontSize: Style.font.caption
+                enabled: root.host && !root.host.busy
+                onClicked: root.host.startMigrations(root.current.name)
+              }
+            }
+            PlainText {
+              visible: root.current && root.laravelBackend(root.current) && root.host
+                       && root.host.setupCheckFor(root.current.name).status === "pending"
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("apps.migrationsSafety") : ""
+              color: Qt.darker(Commons.Color.popups.text, 1.35)
+              font.pixelSize: Style.font.caption
+            }
+          }
+        }
+
+        Flow {
+          visible: root.currentVisible
+          width: parent.width
+          spacing: Style.space(2)
+
+          Button {
+            visible: root.current
+                     && root.current.holds !== false
+                     && !root.siteRunning(root.current)
+                     && (root.current.hasFront === true || root.current.hasDev === true)
+            text: root.phrases ? root.phrases.t("apps.start") : ""
+            bordered: false
+            selected: true
+            enabled: root.host && !root.host.busy && root.runtimeMissing(root.current) === ""
+            fontSize: Style.font.bodySmall
+            onClicked: root.host.startDev(root.current.name)
+          }
+          Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
+            text: root.phrases ? root.phrases.t("apps.browser") : ""
+            bordered: false
+            selected: true
+            enabled: root.host && !root.host.busy && root.current && root.siteBrowsable(root.current)
+            fontSize: Style.font.bodySmall
+            onClicked: root.host.startOpen("browser")
+          }
+          Button {
+            visible: root.current && root.currentVisible && root.current.holds !== false
+                     && root.siteRunning(root.current)
+                     && (root.current.devOwned === true || Number(root.current.port) > 0)
+            width: visible ? implicitWidth : 0
+            text: root.phrases ? root.phrases.t("apps.stop") : ""
+            bordered: false
+            enabled: root.host && !root.host.busy
+            fontSize: Style.font.bodySmall
+            onClicked: root.host.startDevStop()
+          }
+          Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
+            text: root.phrases ? root.phrases.t("apps.editor") : ""
+            bordered: false
+            enabled: root.host && !root.host.busy && root.current
+            fontSize: Style.font.bodySmall
+            onClicked: root.host.startOpen("editor")
+          }
+          Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
+            text: root.phrases ? root.phrases.t("apps.terminal") : ""
+            bordered: false
+            enabled: root.host && !root.host.busy && root.current
+            fontSize: Style.font.bodySmall
+            onClicked: root.host.startOpen("terminal")
+          }
+          Button {
+            visible: root.current && root.current.holds !== false
+            width: visible ? implicitWidth : 0
+            text: root.phrases ? root.phrases.t("apps.folder") : ""
+            bordered: false
+            enabled: root.host && !root.host.busy && root.current
+            fontSize: Style.font.bodySmall
+            onClicked: root.host.startOpen("folder")
+          }
+        }
+
+        Rectangle {
+          visible: root.currentVisible
+          width: parent.width
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.popups.text, 0.045)
+          implicitHeight: aiColumn.implicitHeight + Style.space(20)
+          height: implicitHeight
+
+          Column {
+            id: aiColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
+            anchors.topMargin: Style.space(10)
+            spacing: Style.space(4)
+
+            PlainText {
+              text: root.phrases ? root.phrases.t("ai.title") : ""
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+            PlainText {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("ai.help") : ""
+              color: Qt.darker(Commons.Color.popups.text, 1.35)
+              font.pixelSize: Style.font.caption
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("ai.show") : ""
+              bordered: false
+              fontSize: Style.font.caption
+              enabled: root.host && !root.host.busy && !aiProc.running && root.current
+              onClicked: root.showAiPreview()
+            }
+            PlainText {
+              visible: root.aiPreview !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.aiPreview
+              font.pixelSize: Style.font.caption
+            }
+            PlainText {
+              visible: root.aiNotice !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.aiNotice
+              color: Qt.darker(Commons.Color.popups.text, 1.25)
+              font.pixelSize: Style.font.caption
+            }
+            Button {
+              visible: root.aiPreview !== ""
+              text: root.phrases ? root.phrases.t("ai.send") : ""
+              bordered: false
+              selected: true
+              fontSize: Style.font.caption
+              enabled: root.host && !root.host.busy && !aiProc.running && root.current
+              onClicked: root.sendAiSummary()
+            }
+            PlainText {
+              visible: root.aiAnswer !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.aiAnswer
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              visible: root.aiSource !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.phrases ? root.phrases.t("ai.source").arg(root.aiSource) : ""
+              color: Qt.darker(Commons.Color.popups.text, 1.35)
+              font.pixelSize: Style.font.caption
+            }
+            Button {
+              text: root.phrases ? root.phrases.t("ai.clear") : ""
+              bordered: false
+              fontSize: Style.font.caption
+              enabled: root.host && !root.host.busy && !aiProc.running
+              onClicked: root.clearAiSummary()
+            }
+          }
+        }
+
+        PlainText {
+          visible: root.currentVisible
+          width: parent.width
+          text: root.phrases ? root.phrases.t("apps.detailsTitle") : ""
+          color: Qt.darker(Commons.Color.popups.text, 1.35)
           font.pixelSize: Style.font.caption
         }
 
@@ -1486,15 +1945,6 @@ Item {
         }
 
         PlainText {
-          visible: root.inList && root.current && root.current.missing === true
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: root.phrases ? root.phrases.t("apps.missing") : ""
-          color: Qt.darker(Commons.Color.popups.text, 1.35)
-          font.pixelSize: Style.font.bodySmall
-        }
-
-        PlainText {
           visible: root.currentVisible && root.current.devKind === "ts"
           width: parent.width
           wrapMode: Text.WordWrap
@@ -1574,219 +2024,6 @@ Item {
           }
         }
 
-        Rectangle {
-          visible: root.needsSetup
-          width: parent.width
-          radius: Style.cornerRadius
-          color: Qt.alpha(Commons.Color.accent, 0.12)
-          implicitHeight: setupColumn.implicitHeight + Style.space(20)
-          height: implicitHeight
-
-          Column {
-            id: setupColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.leftMargin: Style.space(12)
-            anchors.rightMargin: Style.space(12)
-            anchors.topMargin: Style.space(10)
-            spacing: Style.space(4)
-
-            PlainText {
-              text: root.phrases ? root.phrases.t("apps.setup") : ""
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-            PlainText {
-              visible: root.currentVisible && root.composerLine(root.current) !== ""
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.composerLine(root.current)
-              font.pixelSize: Style.font.bodySmall
-            }
-            PlainText {
-              visible: root.currentVisible && root.current.setupNpm === "npm install"
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.npmInstall") : ""
-              font.pixelSize: Style.font.bodySmall
-            }
-            PlainText {
-              visible: root.currentVisible && root.current.setupBuild === "npm run build"
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.npmBuild") : ""
-              font.pixelSize: Style.font.bodySmall
-            }
-            Row {
-              visible: root.currentVisible && root.current.setupComposer === "composer install"
-              spacing: Style.space(4)
-              Button {
-                text: root.phrases ? root.phrases.t("apps.runComposer") : ""
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: root.host && !root.host.busy
-                onClicked: root.host.startProjectAction(root.current.name, "composer")
-              }
-            }
-            Row {
-              visible: root.currentVisible && root.current.setupNpm === "npm install"
-              spacing: Style.space(4)
-              Button {
-                text: root.phrases ? root.phrases.t("apps.runNpm") : ""
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: root.host && !root.host.busy
-                onClicked: root.host.startProjectAction(root.current.name, "npm")
-              }
-            }
-            Row {
-              visible: root.currentVisible && root.current.setupBuild === "npm run build"
-              spacing: Style.space(4)
-              Button {
-                text: root.phrases ? root.phrases.t("apps.runBuild") : ""
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: root.host && !root.host.busy
-                onClicked: root.host.startProjectAction(root.current.name, "build")
-              }
-            }
-            PlainText {
-              visible: root.currentVisible && root.databaseSetupLine(root.current) !== ""
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.databaseSetupLine(root.current)
-              font.pixelSize: Style.font.bodySmall
-            }
-            PlainText {
-              visible: root.currentVisible && root.laravelBackend(root.current)
-                       && root.databaseCanCheck(root.current)
-                       && root.host
-                       && root.host.setupCheckFor(root.current.name).status !== "pending"
-                       && root.host.setupCheckFor(root.current.name).status !== "ready"
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.migrationCheckInfo") : ""
-              color: Qt.darker(Commons.Color.popups.text, 1.35)
-              font.pixelSize: Style.font.caption
-            }
-            Row {
-              visible: root.currentVisible && (root.databaseCanCheck(root.current)
-                         || root.databaseServiceNeeded(root.current))
-              spacing: Style.space(4)
-
-              Button {
-                visible: root.databaseServiceNeeded(root.current)
-                text: root.databaseServiceActionText(root.current)
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: root.host && !root.host.busy
-                onClicked: root.host.setupDatabaseService(root.current.dbDriver)
-              }
-              Button {
-                visible: root.current && root.laravelBackend(root.current) && root.databaseCanCheck(root.current)
-                text: {
-                  if (!root.host || !root.phrases || !root.current) return ""
-                  var state = root.host.setupCheckFor(root.current.name).status
-                  return state === "unchecked" ? root.phrases.t("apps.checkMigrations")
-                    : root.phrases.t("apps.recheckMigrations")
-                }
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: root.host && !root.host.busy
-                onClicked: root.host.startMigrationCheck(root.current.name)
-              }
-              Button {
-                visible: root.current && root.laravelBackend(root.current)
-                         && root.host
-                         && root.host.setupCheckFor(root.current.name).status === "pending"
-                         && root.databaseCanCheck(root.current)
-                text: root.phrases ? root.phrases.t("apps.runMigrations") : ""
-                bordered: false
-                fontSize: Style.font.caption
-                enabled: root.host && !root.host.busy
-                onClicked: root.host.startMigrations(root.current.name)
-              }
-            }
-            PlainText {
-              visible: root.current && root.laravelBackend(root.current) && root.host
-                       && root.host.setupCheckFor(root.current.name).status === "pending"
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: root.phrases ? root.phrases.t("apps.migrationsSafety") : ""
-              color: Qt.darker(Commons.Color.popups.text, 1.35)
-              font.pixelSize: Style.font.caption
-            }
-          }
-        }
-
-        Flow {
-          visible: root.currentVisible
-          width: parent.width
-          spacing: Style.space(2)
-
-          Button {
-            visible: root.current
-                     && root.current.holds !== false
-                     && !root.siteRunning(root.current)
-                     && (root.current.hasFront === true || root.current.hasDev === true)
-            text: root.phrases ? root.phrases.t("apps.start") : ""
-            bordered: false
-            selected: true
-            enabled: root.host && !root.host.busy && root.runtimeMissing(root.current) === ""
-            fontSize: Style.font.bodySmall
-            onClicked: root.host.startDev(root.current.name)
-          }
-          Button {
-            visible: root.current && root.current.holds !== false
-            width: visible ? implicitWidth : 0
-            text: root.phrases ? root.phrases.t("apps.browser") : ""
-            bordered: false
-            selected: true
-            enabled: root.host && !root.host.busy && root.current && root.siteBrowsable(root.current)
-            fontSize: Style.font.bodySmall
-            onClicked: root.host.startOpen("browser")
-          }
-          Button {
-            visible: root.current && root.currentVisible && root.current.holds !== false
-                     && root.siteRunning(root.current)
-                     && (root.current.devOwned === true || Number(root.current.port) > 0)
-            width: visible ? implicitWidth : 0
-            text: root.phrases ? root.phrases.t("apps.stop") : ""
-            bordered: false
-            enabled: root.host && !root.host.busy
-            fontSize: Style.font.bodySmall
-            onClicked: root.host.startDevStop()
-          }
-          Button {
-            visible: root.current && root.current.holds !== false
-            width: visible ? implicitWidth : 0
-            text: root.phrases ? root.phrases.t("apps.editor") : ""
-            bordered: false
-            enabled: root.host && !root.host.busy && root.current
-            fontSize: Style.font.bodySmall
-            onClicked: root.host.startOpen("editor")
-          }
-          Button {
-            visible: root.current && root.current.holds !== false
-            width: visible ? implicitWidth : 0
-            text: root.phrases ? root.phrases.t("apps.terminal") : ""
-            bordered: false
-            enabled: root.host && !root.host.busy && root.current
-            fontSize: Style.font.bodySmall
-            onClicked: root.host.startOpen("terminal")
-          }
-          Button {
-            visible: root.current && root.current.holds !== false
-            width: visible ? implicitWidth : 0
-            text: root.phrases ? root.phrases.t("apps.folder") : ""
-            bordered: false
-            enabled: root.host && !root.host.busy && root.current
-            fontSize: Style.font.bodySmall
-            onClicked: root.host.startOpen("folder")
-          }
-        }
-
         Column {
           id: langColumn
           visible: root.currentVisible && root.current.holds !== false
@@ -1804,14 +2041,8 @@ Item {
             toolId: langColumn.tool
             projectScope: true
             releases: []
-            fallbackLabel: {
-              var lang = root.language(langColumn.tool)
-              return lang ? lang.label : ""
-            }
-            fallbackRole: {
-              var lang = root.language(langColumn.tool)
-              return lang ? lang.role : ""
-            }
+            fallbackLabel: root.languageField(langColumn.tool, "label")
+            fallbackRole: root.languageField(langColumn.tool, "role")
             pinned: {
               var chosen = root.siteTool(langColumn.tool)
               return chosen ? chosen.from === "project" : false
@@ -1820,22 +2051,18 @@ Item {
               var chosen = root.siteTool(langColumn.tool)
               if (chosen && chosen.version !== "") return chosen.version
               var lang = root.language(langColumn.tool)
-              return lang ? lang.active : ""
+              return root.languageField(langColumn.tool, "active")
             }
             source: {
               var chosen = root.siteTool(langColumn.tool)
-              var lang = root.language(langColumn.tool)
-              if (!chosen) return lang ? lang.source : "none"
+              if (!chosen) {
+                var source = root.languageField(langColumn.tool, "source")
+                return source !== "" ? source : "none"
+              }
               return chosen.from === "project" ? "mise" : "global"
             }
-            systemVersion: {
-              var lang = root.language(langColumn.tool)
-              return lang ? lang.system : ""
-            }
-            installed: {
-              var lang = root.language(langColumn.tool)
-              return lang ? lang.installed : []
-            }
+            systemVersion: root.languageField(langColumn.tool, "system")
+            installed: root.languageInstalled(langColumn.tool)
           }
 
           PlainText {
@@ -2114,6 +2341,75 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.finishRoot(text)
+    }
+  }
+
+  function showAiPreview() {
+    if (!host || !current || aiProc.running) return
+    aiStep = "preview"
+    aiNotice = ""
+    aiProc.command = [host.yardProgram(), "ai", "preview", String(current.name)]
+    aiProc.running = true
+  }
+
+  function sendAiSummary() {
+    if (!host || !current || aiPreview === "" || aiProc.running) return
+    aiStep = "ask"
+    aiProc.command = [host.yardProgram(), "ai", "ask", String(current.name), "--send"]
+    aiProc.running = true
+  }
+
+  function clearAiSummary() {
+    if (!host || aiProc.running) return
+    aiStep = "clear"
+    aiProc.command = [host.yardProgram(), "ai", "clear"]
+    aiProc.running = true
+  }
+
+  function applyAi(raw) {
+    var data
+    var preview
+    try { data = JSON.parse(String(raw || "")) } catch (e) { data = null }
+    if (!data || data.ok !== true) {
+      aiNotice = data && data.error && host ? host.plain(data.error) : (phrases ? phrases.t("ai.failed") : "")
+      return
+    }
+    if (aiStep === "preview" || aiStep === "ask") {
+      preview = data.preview || {}
+      aiEnabled = data.enabled === true
+      aiProvider = String(data.provider || "")
+      aiPreview = JSON.stringify(preview)
+      if (aiStep === "ask") {
+        aiAnswer = String(data.text || "")
+        aiSource = String(data.source || "")
+        aiNotice = data.leavesMachine === true
+            ? (phrases ? phrases.t("ai.sent") : "")
+            : (phrases ? phrases.t("ai.localDone") : "")
+      } else if (!data.enabled) {
+        aiAnswer = ""
+        aiSource = ""
+        aiNotice = phrases ? phrases.t("ai.off") : ""
+      } else if (data.leavesMachine === true) {
+        aiAnswer = ""
+        aiSource = ""
+        aiNotice = phrases ? phrases.t("ai.leaves") : ""
+      } else {
+        aiAnswer = ""
+        aiSource = ""
+        aiNotice = phrases ? phrases.t("ai.stays") : ""
+      }
+      return
+    }
+    aiAnswer = ""
+    aiSource = ""
+    aiNotice = phrases ? phrases.t("ai.cleared") : ""
+  }
+
+  Process {
+    id: aiProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyAi(text)
     }
   }
 }
